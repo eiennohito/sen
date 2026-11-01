@@ -164,6 +164,25 @@ pub(crate) fn exposure(
     intents
 }
 
+/// A text selection lives in its row's delegate, which never reports losing it: rows leaving
+/// the window (chat switch, window move) or the viewport (the virtual list drops them) take
+/// the selection with them. Keeping it would suppress read exposure until the next selection.
+pub(crate) fn selection_alive(
+    reading: &Reading,
+    state: &AppState,
+    id: &str,
+    view: &ReadingGeometry,
+) -> bool {
+    let top = -view.y + view.visible_top;
+    let bottom = -view.y + view.height;
+    id.parse()
+        .ok()
+        .map(Key)
+        .filter(|key| state.messages.contains_key(key))
+        .and_then(|key| reading.geometry.get(&key))
+        .is_some_and(|(y, h)| y + h > top && *y < bottom)
+}
+
 pub(crate) fn restore(reading: &mut Reading) -> Option<f32> {
     let mut jump = None;
     if reading.restore_ready
@@ -323,6 +342,35 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn selections_die_with_rows_leaving_the_window_or_viewport() {
+        let mut state = AppState::default();
+        state.messages.insert(
+            Key(1),
+            StoredMessage {
+                key: Key(1),
+                chat_id: ChatId("chat".into()),
+                ..crate::tests::message("")
+            },
+        );
+        let reading = Reading {
+            geometry: [(Key(1), (20., 30.))].into(),
+            ..Default::default()
+        };
+        let mut view = ReadingGeometry {
+            height: 100.,
+            ..Default::default()
+        };
+        assert!(selection_alive(&reading, &state, "1", &view));
+        assert!(!selection_alive(&reading, &state, "2", &view));
+        assert!(!selection_alive(&reading, &state, "arrival", &view));
+        view.y = -60.;
+        assert!(!selection_alive(&reading, &state, "1", &view));
+        view.y = 0.;
+        state.messages.remove(&Key(1));
+        assert!(!selection_alive(&reading, &state, "1", &view));
     }
 
     #[test]

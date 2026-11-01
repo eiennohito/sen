@@ -2,6 +2,18 @@ use crate::ConversationState;
 use crate::*;
 impl crate::Desktop {
     pub(crate) fn observe_reading(&mut self, ui: &AppWindow) {
+        let selection = ui.global::<ConversationState>().get_history_selection();
+        if !selection.is_empty()
+            && !reading::selection_alive(
+                &self.history,
+                &self.state,
+                &selection,
+                &ui.global::<ConversationState>().get_reading(),
+            )
+        {
+            ui.global::<ConversationState>()
+                .set_history_selection("".into());
+        }
         let geometry = ui.global::<ConversationState>().get_reading();
         let effects = reading::observe(&mut self.history, &self.state, geometry);
         for intent in effects.intents {

@@ -1024,6 +1024,11 @@ fn dragging_link_and_emoji_copies_only_the_range_and_keeps_images() {
         chord(&ui, slint::platform::Key::Control, "a".into());
         chord(&ui, slint::platform::Key::Control, "c".into());
         assert_eq!(*copied.borrow(), body);
+        // The owning row is recorded so Rust can drop the selection once that row's delegate goes.
+        assert_eq!(
+            ui.global::<ConversationState>().get_history_selection(),
+            messages.row_data(0).unwrap().id
+        );
         ui.invoke_focus_composer();
         render(&window, (980, 720));
         assert!(!ui.global::<ConversationState>().get_history_interacting());

@@ -166,7 +166,10 @@ export global ConversationState {
     in-out property <string> highlight-message;
     in-out property <bool> return-visible;
     in-out property <bool> history-can-follow: true;
-    in-out property <bool> history-interacting;
+    // Id of the row whose body holds a text selection. Rows only clear it while their delegate
+    // lives; Rust drops it once the row leaves the window or the viewport (delegate destroyed).
+    in-out property <string> history-selection;
+    out property <bool> history-interacting: self.history-selection != "";
     callback row-geometry(HistoryRowKind, string, length, length);
     callback history-scrolled();
     callback latest-request();

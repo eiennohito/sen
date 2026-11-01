@@ -95,6 +95,16 @@ export component Message inherits TouchArea {
             if root.message.id == ConversationState.unread-divider { ConversationState.row-geometry(HistoryRowKind.unread, "", root.origin-y + root.y, 28px); }
         }
     }
+    // Only the owning row clears the selection: focus moving to another row may set it first.
+    function selection-changed(selecting: bool) {
+        if selecting {
+            ConversationState.history-selection = root.message.id;
+            ConversationState.following = false;
+            ConversationState.history-scrolled();
+        } else if ConversationState.history-selection == root.message.id {
+            ConversationState.history-selection = "";
+        }
+    }
     changed anchor-top => { root.report-geometry(); }
     changed anchor-height => { root.report-geometry(); }
     init => { root.report-geometry(); }
@@ -206,7 +216,7 @@ export component Message inherits TouchArea {
                                                 selectable: true; focused: rich-focus.has-focus;
                                                 focus-request => { rich-focus.focus(); }
                                                 context-request(x, y, url) => { text-body.context-url = url; text-body.selection-text = rich-flow.selected-text(); text-body.show({x: x, y: y}); }
-                                                changed selecting => { ConversationState.history-interacting = self.selecting; if self.selecting { ConversationState.following = false; ConversationState.history-scrolled(); } }
+                                                changed selecting => { root.selection-changed(self.selecting); }
                                             }
                                         }
                                         body := TextInput {
@@ -222,7 +232,7 @@ export component Message inherits TouchArea {
                                                 reject
                                             }
                                             property <bool> selecting: self.has-focus && self.anchor-position-byte-offset != self.cursor-position-byte-offset;
-                                            changed selecting => { ConversationState.history-interacting = self.selecting; if self.selecting { ConversationState.following = false; ConversationState.history-scrolled(); } }
+                                            changed selecting => { root.selection-changed(self.selecting); }
                                         }
                                     }
                                     if root.card: HorizontalLayout {
