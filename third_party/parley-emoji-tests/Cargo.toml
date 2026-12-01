@@ -7,9 +7,9 @@ publish = false
 [workspace]
 
 [dependencies]
-parley = { path = "../parley-0.11.1" }
-fontique = "=0.11.1"
+parley = { path = "../parley-0.12.0" }
+fontique = "=0.12.0"
 
 [[test]]
 name = "emoji"
-path = "../parley-0.11.1/tests/emoji.rs"
+path = "../parley-0.12.0/tests/emoji.rs"

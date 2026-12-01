@@ -27,7 +27,7 @@ migrated rather than discarded (see [deslop.md](deslop.md) and
 
 ## Rendering and input
 
-Slint and slint-build are pinned to 1.18.1 with default features off and
+Slint and slint-build are pinned to 1.19.1 with default features off and
 `std`, `backend-winit`, `renderer-software` and `accessibility` enabled.
 Normal launches select `winit` + `software` programmatically and fail if they
 are unavailable.
@@ -42,7 +42,7 @@ is not restored.
 
 Text entry uses Slint's IME-aware components as they are: no custom preedit
 handling and no key interception during composition. The one exception is the
-winit IME observer behind `ShellState.ime-active`: Slint 1.18.1 calls the
+winit IME observer behind `ShellState.ime-active`: Slint 1.19.1 calls the
 app's `key-pressed` callback before its own preedit check, so the observer
 tracks whether a preedit is active and keeps app shortcuts, including
 Enter-to-send, from running during composition. It propagates every event.

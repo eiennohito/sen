@@ -70,7 +70,7 @@ pub(super) fn launch(background: bool, demo: bool) -> Result<(), Box<dyn std::er
     if std::env::var("SLINT_BACKEND").as_deref() != Ok("headless-software") {
         return Err("headless automation requires the private launcher".into());
     }
-    // The selector cannot select Slint 1.18's headless backend.
+    // The selector cannot select Slint 1.19's headless backend.
     slint::platform::set_platform(i_slint_backend_selector::create_backend()?)?;
     i_slint_backend_selector::init_testing_backends();
     Ok(())

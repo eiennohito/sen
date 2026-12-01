@@ -346,8 +346,9 @@ impl Asset {
         if let Some(path) = self.url.strip_prefix("local:") {
             return fs::read(path).map_err(Into::into);
         }
-        let bytes =
-            self.with_headers(http, access_token, |headers| http.asset(&self.url, headers, MAX_DOWNLOAD))?;
+        let bytes = self.with_headers(http, access_token, |headers| {
+            http.asset(&self.url, headers, MAX_DOWNLOAD)
+        })?;
         if let Some(key) = &self.key_material {
             decrypt_media(&bytes, &decode(key).map_err(|_| Failure::Decode)?)
                 .map_err(|_| Failure::Decode.into())
@@ -375,10 +376,15 @@ impl Asset {
             .map(|key| MediaDecryptor::new(&decode(key).map_err(|_| Failure::Decode)?))
             .transpose()?;
         self.with_headers(http, access_token, |headers| {
-            http.asset_stream(&self.url, headers, MAX_MEDIA, |bytes| match &mut decryptor {
-                Some(decryptor) => decryptor.push(bytes, out),
-                None => out.write_all(bytes).map_err(Into::into),
-            })
+            http.asset_stream(
+                &self.url,
+                headers,
+                MAX_MEDIA,
+                |bytes| match &mut decryptor {
+                    Some(decryptor) => decryptor.push(bytes, out),
+                    None => out.write_all(bytes).map_err(Into::into),
+                },
+            )
         })?;
         match decryptor {
             Some(decryptor) => decryptor.finish(out).map_err(|_| Failure::Decode.into()),
@@ -463,7 +469,8 @@ impl MediaDecryptor {
             self.chunk_len += take;
             rest = &rest[take..];
             if self.chunk_len == MEDIA_CHUNK {
-                self.chunked.update(&std::mem::take(&mut self.chunk).finalize());
+                self.chunked
+                    .update(&std::mem::take(&mut self.chunk).finalize());
                 self.chunk_len = 0;
             }
         }

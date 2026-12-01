@@ -954,26 +954,26 @@ def check_scenario_keys():
     for closing_key in ("\x1b", " "):
         key("\uf70f")
         key("\t")
-        assert is_focused(scenario_element("Long history")), "Tab from Close did not focus History"
+        wait_for(lambda: is_focused(scenario_element("Long history")), "Tab from Close did not focus History")
         focus_tab(True)
         assert is_focused(scenario_element("Close demo scenarios"))
         focus_tab(True)
-        assert is_focused(scenario_element("Offline")), "reverse Tab focused the wrong scenario"
+        wait_for(lambda: is_focused(scenario_element("Offline")), "reverse Tab focused the wrong scenario")
         key(closing_key)
         assert not call("find_elements_by_id", windowHandle=window, elementsId="DemoScenarios::scenario-panel").get("elementHandles", []), "keyboard activation did not dismiss scenarios"
         key("\uf70f")
         assert is_focused(scenario_element("Close demo scenarios"))
         key("\t")
-        assert is_focused(scenario_element("Long history")), "stale last-scenario focus trapped Tab after reopening"
+        wait_for(lambda: is_focused(scenario_element("Long history")), "stale last-scenario focus trapped Tab after reopening")
         key("\x1b")
     key("\uf70f")
     call("click_element", elementHandle=scenario_action("Media failures")["handle"])
     focus_tab(True)
-    assert is_focused(scenario_element("Media cancelled")), "reverse Tab did not focus the final media scenario"
+    wait_for(lambda: is_focused(scenario_element("Media cancelled")), "reverse Tab did not focus the final media scenario")
     key(" ")
     key("\uf70f")
     key("\t")
-    assert is_focused(scenario_element("Long history")), "stale media focus trapped Tab after reopening"
+    wait_for(lambda: is_focused(scenario_element("Long history")), "stale media focus trapped Tab after reopening")
     key("\x1b")
 
 
@@ -1188,7 +1188,7 @@ def check_layers():
     click("Open photo", "Button")
     wait_element("Photo in viewer", "Image")
     assert is_focused(element("Close photo", "Button")), "viewer did not focus Close photo on open"
-    viewer_stops = ["Close photo", "Zoom out", "Zoom in", "Fit", "Original size", "Save photo"]
+    viewer_stops = ["Close photo", "Zoom out", "Zoom in", "Fit", "Original size", "Save photo", "Open in default viewer"]
     viewer_stops += [label for label in ("Previous", "Next") if any(item.get("accessibleLabel") == label and item.get("accessibleEnabled") for item in tree())]
     check_chain("viewer", viewer_stops, ("Close photo", "Button"))
     key("\x1b")

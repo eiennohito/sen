@@ -166,9 +166,8 @@ cargo run --release --features harness --example crypto-harness
 
 ## Licence
 
-閃 is licensed under the [GNU GPL v3](LICENSE) (`GPL-3.0-only`). Vendored and
-patched crates keep their own licences: Slint's software renderer
-(GPL-3.0-only among its options) and parley (Apache-2.0 or MIT) under
+閃 is licensed under the [GNU GPL v3](LICENSE) (`GPL-3.0-only`). The vendored and
+patched `parley` crate keeps its own licence (Apache-2.0 or MIT) under
 [third_party/](third_party/README.md). The WASM binding conventions follow
 beeper/line (MIT, [licence](licenses/beeper-line-MIT.txt)). Noto Color Emoji
 is OFL-1.1.

@@ -520,7 +520,8 @@ impl FakeBackend {
                 let mut state = self.state.lock().unwrap();
                 let directory = state.image_cache().media_directory(&asset.key()).unwrap();
                 let extension = if asset.is_video() { "mp4" } else { "png" };
-                let path = directory.join(crate::client::desktop::assets::media_name(&name, extension));
+                let path =
+                    directory.join(crate::client::desktop::assets::media_name(&name, extension));
                 std::fs::write(&path, b"Synthetic media\n").unwrap();
                 Payload::Media(path)
             }

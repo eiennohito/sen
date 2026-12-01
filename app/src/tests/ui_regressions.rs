@@ -897,6 +897,7 @@ fn keyboard_navigation_updates_only_the_current_window() {
 }
 
 slint::slint! {
+    #[edition = "1.19"]
     import { Button } from "../../ui/button.slint";
     import { IconButton } from "../../ui/icon-button.slint";
     export component DisabledControlProbe inherits Window {
@@ -947,7 +948,6 @@ fn disabled_controls_keep_their_dimmed_colours() {
     .unwrap();
 }
 
-
 #[test]
 fn virtual_history_extent_does_not_depend_on_following() {
     std::thread::spawn(|| {
@@ -987,7 +987,9 @@ fn virtual_history_extent_does_not_depend_on_following() {
         let gap = |c: &ConversationState| c.get_reading_viewport().extent + c.get_history_y();
         let before = gap(&c);
         // Just past the follow threshold: the Latest pill appears.
-        ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(600., 400.) });
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(600., 400.),
+        });
         ui.window().dispatch_event(WindowEvent::PointerScrolled {
             position: slint::LogicalPosition::new(600., 400.),
             delta_x: 0.,
@@ -1044,7 +1046,9 @@ fn small_wheel_steps_leave_the_bottom_of_a_virtual_history() {
         assert!(c.get_following());
         let gap = || c.get_reading_viewport().extent + c.get_history_y();
         // Touchpads deliver many small deltas; each stays within the follow threshold.
-        ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(600., 400.) });
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(600., 400.),
+        });
         for _ in 0..10 {
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
                 position: slint::LogicalPosition::new(600., 400.),
@@ -1053,7 +1057,11 @@ fn small_wheel_steps_leave_the_bottom_of_a_virtual_history() {
             });
             frame();
         }
-        assert!(gap() > 25., "small steps were pulled back to the bottom: {} px away", gap());
+        assert!(
+            gap() > 25.,
+            "small steps were pulled back to the bottom: {} px away",
+            gap()
+        );
         assert!(!c.get_following());
     })
     .join()

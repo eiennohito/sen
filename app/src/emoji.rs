@@ -32,14 +32,14 @@ pub(crate) fn download(fonts: std::path::PathBuf, ui: &sen_ui::AppWindow) {
 }
 
 fn refresh(window: &slint::Window) {
-    // Reattaching the existing adapter clears Slint 1.18's shaped-text and repaint caches.
+    // Reattaching the existing adapter clears Slint 1.19's shaped-text and repaint caches.
     let adapter = i_slint_core::window::WindowInner::from_pub(window).window_adapter();
     adapter.renderer().set_window_adapter(&adapter);
     window.request_redraw();
 }
 
 fn register(data: Vec<u8>) {
-    use slint::fontique_011::{
+    use slint::fontique_012::{
         fontique::{Blob, FontInfoOverride, GenericFamily},
         shared_collection,
     };
@@ -80,6 +80,7 @@ mod tests {
     use slint::ComponentHandle;
 
     slint::slint! {
+        #[edition = "1.19"]
         export component EmojiSample inherits Window {
             in property <string> sample;
             in property <bool> stroked;
@@ -103,6 +104,7 @@ mod tests {
     fn missing_private_font_is_quiet_but_unreadable_and_invalid_fonts_are_logged() {
         const CHILD: &str = "SEN_TEST_EMOJI_FALLBACK";
         if std::env::var_os(CHILD).is_some() {
+            i_slint_backend_testing::init_no_event_loop();
             let directory = sen::test_support::TempDir::new("emoji-fallback");
             super::load(&directory.0);
             let font = directory.0.join("NotoColorEmoji.ttf");
@@ -144,10 +146,10 @@ mod tests {
         let data = std::fs::read(path).unwrap();
         std::thread::spawn(move || {
             let window = crate::snapshot::install().unwrap();
-            let mut collection = slint::fontique_011::shared_collection();
+            let mut collection = slint::fontique_012::shared_collection();
             let monochrome = collection.family_id("DejaVu Sans").unwrap();
             collection.set_generic_families(
-                slint::fontique_011::fontique::GenericFamily::Emoji,
+                slint::fontique_012::fontique::GenericFamily::Emoji,
                 [monochrome].into_iter(),
             );
             let ui = EmojiSample::new().unwrap();

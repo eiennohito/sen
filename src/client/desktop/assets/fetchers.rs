@@ -73,9 +73,13 @@ struct Failed {
 pub enum Purpose {
     Thumbnail,
     Original,
-    File { name: String },
+    File {
+        name: String,
+    },
     /// A named local copy for the system's default application.
-    Media { name: String },
+    Media {
+        name: String,
+    },
 }
 
 #[derive(Clone)]
@@ -326,7 +330,11 @@ impl Fetchers {
 
     pub fn enqueue(&self, asset: Asset, purpose: Purpose) -> bool {
         let bypass = !matches!(purpose, Purpose::Thumbnail)
-            && self.shared.failures.retry_job(&queue_key(&asset, &purpose)).is_some();
+            && self
+                .shared
+                .failures
+                .retry_job(&queue_key(&asset, &purpose))
+                .is_some();
         let key = queue_key(&asset, &purpose);
         let job = Job {
             asset,
@@ -485,7 +493,11 @@ fn fetch(
             if job.bypass || !path.is_file() {
                 publish_file(&path, |file| {
                     let mut out = std::io::BufWriter::new(file);
-                    let token = if job.asset.private { authorize(false)? } else { None };
+                    let token = if job.asset.private {
+                        authorize(false)?
+                    } else {
+                        None
+                    };
                     match job.asset.stream(http, token.as_deref(), &mut out) {
                         Err(error)
                             if job.asset.private
@@ -493,7 +505,8 @@ fn fetch(
                         {
                             out.get_mut().set_len(0)?;
                             std::io::Seek::rewind(out.get_mut())?;
-                            job.asset.stream(http, authorize(true)?.as_deref(), &mut out)
+                            job.asset
+                                .stream(http, authorize(true)?.as_deref(), &mut out)
                         }
                         result => result,
                     }?;
@@ -538,7 +551,10 @@ pub fn media_name(name: &str, extension: &str) -> String {
 /// Writes privately beside `path` and renames only after `write` succeeds.
 fn publish_file(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let name = path.file_name().context("media filename")?.to_string_lossy();
+    let name = path
+        .file_name()
+        .context("media filename")?
+        .to_string_lossy();
     let part = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
     let mut file = fs::OpenOptions::new()
         .write(true)

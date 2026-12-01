@@ -1029,7 +1029,9 @@ fn encrypted_video_streams_to_a_named_private_file_and_tampering_leaves_nothing(
         },
     };
     let directory = cache.lock().unwrap().media_directory(&video.key()).unwrap();
-    let error = fetch(&http, &cache, &job, |_| Ok(Some("token".into()))).err().unwrap();
+    let error = fetch(&http, &cache, &job, |_| Ok(Some("token".into())))
+        .err()
+        .unwrap();
     assert_eq!(media_failure(&error), Failure::Decode);
     assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
     let Payload::Media(path) = fetch(&http, &cache, &job, |_| Ok(Some("token".into()))).unwrap()
@@ -1038,7 +1040,10 @@ fn encrypted_video_streams_to_a_named_private_file_and_tampering_leaves_nothing(
     };
     assert_eq!(path, directory.join("clip.mp4"));
     assert_eq!(fs::read(&path).unwrap(), plain);
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     for _ in 0..2 {
         requests.recv_timeout(WAIT).unwrap();
     }

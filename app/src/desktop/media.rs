@@ -143,7 +143,10 @@ mod tests {
                 crate::tests::test_window(FakeBackend::canned(), |d, worker, _| {
                     while d.state.connection != Connection::Online {
                         d.state.apply(
-                            worker.deltas.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+                            worker
+                                .deltas
+                                .recv_timeout(std::time::Duration::from_secs(5))
+                                .unwrap(),
                         );
                     }
                     d.state.messages.insert(row.key, row);
@@ -154,7 +157,10 @@ mod tests {
             assert_eq!(g.get_media_open_status(), "Downloading video…");
             g.invoke_play_video(id.clone().into()); // Ignored while one is pending.
             let path = loop {
-                let delta = worker.deltas.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                let delta = worker
+                    .deltas
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
                 let path = match &delta {
                     Delta::Media { path, .. } => Some(path.clone()),
                     _ => None,
@@ -167,7 +173,9 @@ mod tests {
                 }
             };
             let name = path.file_name().unwrap().to_str().unwrap();
-            assert!(name.starts_with("sen_video_") && name.ends_with(".mp4") && !name.contains(' '));
+            assert!(
+                name.starts_with("sen_video_") && name.ends_with(".mp4") && !name.contains(' ')
+            );
             assert!(path.is_file());
             // The opener runs on a helper thread; its result returns through the event loop.
             assert_eq!(g.get_media_open_status(), "Opening…");

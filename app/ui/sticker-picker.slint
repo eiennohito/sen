@@ -16,15 +16,15 @@ export component StickerPicker inherits Rectangle {
                 height: root.pack-stride; vertical-stretch: 0;
                 content-width: max(self.width, (ComposerState.sticker-tabs.length - 1) * root.pack-stride + root.pack-size);
                 content-height: self.height;
-                function scroll-to(position: length) {
+                function scroll-x(position: length) {
                     self.content-x = max(self.width - self.content-width, min(0px, position));
                 }
                 function reveal(index: int) {
-                    self.scroll-to(max(-index * root.pack-stride, min(self.content-x, self.width - index * root.pack-stride - root.pack-size)));
+                    self.scroll-x(max(-index * root.pack-stride, min(self.content-x, self.width - index * root.pack-stride - root.pack-size)));
                 }
                 TouchArea {
                     width: strip.content-width; height: root.pack-stride;
-                    scroll-event(event) => { strip.scroll-to(strip.content-x + (event.delta-x != 0px ? event.delta-x : event.delta-y)); accept }
+                    scroll-event(event) => { strip.scroll-x(strip.content-x + (event.delta-x != 0px ? event.delta-x : event.delta-y)); accept }
                 }
                 for package-tab[i] in ComposerState.sticker-tabs: Rectangle {
                     x: i * root.pack-stride; width: root.pack-size; height: root.pack-size; border-radius: 8px;

@@ -461,7 +461,7 @@ not configurable in v1.
   Members follows with search, Clear (when present), then the member list.
   Recovery feedback never changes the stack's position or focus cycle.
   Shift+Tab is the exact reverse of each cycle.
-- Messages are click-focusable for selection but not Tab stops. Slint 1.18
+- Messages are click-focusable for selection but not Tab stops. Slint 1.19
   cannot style links or inline images inside a selectable TextInput, so
   messages with those features use a measured flow that selects inline:
   dragging selects across runs, double-click selects a word, and Copy

@@ -62,7 +62,7 @@ exactly, but large expansions are visible in both. What expands most:
 
 Native Button, CheckBox and ComboBox already share implementations; extra
 wrappers add forwarding and layout risk. Child-accepting ScrollView/Pane
-components inline in Slint 1.18.1. A neutral root helps repeated components
+components inline in Slint 1.19.1. A neutral root helps repeated components
 such as TextMetrics and IconButton. After a size reduction, validate with
 exact headless pixels and the full MCP matrix, and time warm Slint and Rust
 edits. Measure runtime too after crate-boundary changes: cross-crate calls can

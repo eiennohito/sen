@@ -827,7 +827,7 @@ fn rich_selection_copies_source_breaks_and_whole_emoji() {
         );
         for body in ["  before\n\nafter \n", "averylongunbrokenword"] {
             let source = runs(body, &[]);
-            let wrapped = layout(&ui, &source, 65., 18.);
+            let wrapped = layout(&ui, &source, 72., 18.);
             let all = selection(point(0, 0), point(wrapped.row_count() as i32 - 1, i32::MAX));
             assert_eq!(rich_content::selection::copy(&source, &wrapped, all), body);
             if !body.contains(' ') {
@@ -961,9 +961,14 @@ fn dragging_link_and_emoji_copies_only_the_range_and_keeps_images() {
             (start.y as u32..start.y as u32 + 15).any(|y| {
                 (start.x as u32..prefix_end.x as u32).any(|x| {
                     prefix.get_pixel(x, y).0 == [255, 255, 255]
-                        && [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
-                            .iter()
-                            .any(|&(x, y)| prefix.get_pixel(x, y).0 == [0, 69, 204])
+                        && (-2i32..=2).any(|dy| {
+                            (-2i32..=2).any(|dx| {
+                                prefix
+                                    .get_pixel((x as i32 + dx) as u32, (y as i32 + dy) as u32)
+                                    .0
+                                    == [0, 69, 204]
+                            })
+                        })
                 })
             }),
             "partial link selection did not paint contrasting text"

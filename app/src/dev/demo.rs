@@ -199,9 +199,16 @@ pub(super) fn scenario(ui: &AppWindow, d: &mut Desktop, fake: &FakeBackend, kind
                     .filter_map(|m| m.server_id.as_str().parse::<i64>().ok())
                     .max()
                     .unwrap_or(0);
+                let newest_ms = rows
+                    .iter()
+                    .map(|m| m.created_ms)
+                    .max()
+                    .unwrap_or_else(now_millis)
+                    .max(now_millis());
                 for n in 1..=count {
                     let id = newest + n;
-                    let row = FakeBackend::message(&target.0, id, "新しいメッセージ 🐈", false);
+                    let mut row = FakeBackend::message(&target.0, id, "新しいメッセージ 🐈", false);
+                    row.created_ms = newest_ms + n * 1000;
                     rows.push(row.clone());
                     fake.inject(LiveOp {
                         revision: fake.revision(),
@@ -234,15 +241,22 @@ pub(super) fn scenario(ui: &AppWindow, d: &mut Desktop, fake: &FakeBackend, kind
             d.sender.send(Intent::MoreChats);
         }
         Arrivals => {
+            let newest_ms = fake
+                .page(&chat)
+                .iter()
+                .map(|m| m.created_ms)
+                .chain(d.state.messages.values().map(|m| m.sort.sort_ts))
+                .max()
+                .unwrap_or_else(now_millis)
+                .max(now_millis());
             for i in 1..=3 {
                 let id = fake.revision();
+                let mut row = FakeBackend::message(&chat.0, id, &format!("到着 {i} · {id}"), false);
+                row.created_ms = newest_ms + i * 1000;
                 fake.inject(LiveOp {
                     revision: id,
                     replay: false,
-                    op: Op::Message(
-                        (FakeBackend::message(&chat.0, id, &format!("到着 {i} · {id}"), false))
-                            .into(),
-                    ),
+                    op: Op::Message(row.into()),
                 });
             }
         }

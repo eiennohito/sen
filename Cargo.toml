@@ -10,7 +10,7 @@ description = "Core for an unofficial desktop client for the LINE messaging serv
 members = ["app", "ui"]
 default-members = ["."]
 resolver = "3"
-exclude = ["third_party/i-slint-renderer-software-1.18.1", "third_party/parley-0.11.1"]
+exclude = ["third_party/parley-0.12.0"]
 
 [features]
 default = []
@@ -23,9 +23,9 @@ required-features = ["harness"]
 
 [dependencies]
 ttf-parser = "0.25.1"
-fontique = "=0.11.1"
+fontique = "=0.12.0"
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 sha2 = "0.10"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -86,5 +86,4 @@ debug = "line-tables-only"
 opt-level = 2
 
 [patch.crates-io]
-i-slint-renderer-software = { path = "third_party/i-slint-renderer-software-1.18.1" }
-parley = { path = "third_party/parley-0.11.1" }
+parley = { path = "third_party/parley-0.12.0" }
