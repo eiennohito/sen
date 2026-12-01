@@ -11,13 +11,20 @@ use std::path::Path;
 use types::Result;
 pub use types::*;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 const MIGRATIONS: &[(i64, &str)] = &[
     (13, "ALTER TABLE chat DROP COLUMN unread_stale"),
     (
         14,
         "ALTER TABLE contact ADD COLUMN capable_buddy INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE contact ADD COLUMN contact_status INTEGER;",
+    ),
+    (
+        15,
+        "UPDATE chat SET removed=0
+         WHERE removed=1 AND left=0
+           AND (EXISTS (SELECT 1 FROM message m WHERE m.chat_id=chat.chat_id)
+             OR EXISTS (SELECT 1 FROM draft d WHERE d.chat_id=chat.chat_id AND d.text<>''));",
     ),
 ];
 

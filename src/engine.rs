@@ -705,6 +705,7 @@ impl Worker {
                                 list_sweep: vec![],
                                 list_cursor: None,
                                 list_more: false,
+                                more_chats_emitted: None,
                                 continuous: true,
                                 retry_after: Default::default(),
                                 retry_attempts: Default::default(),
@@ -769,6 +770,7 @@ struct Engine {
     list_sweep: Vec<ChatInput>,
     list_cursor: Option<String>,
     list_more: bool,
+    more_chats_emitted: Option<bool>,
     net: mpsc::Sender<NetJob>,
     uploads: mpsc::Sender<UploadTask>,
     net_pending: usize,
@@ -1138,7 +1140,7 @@ impl Engine {
         self.emit(Delta::Prefs(self.store.prefs()?));
         self.store.recover_sends()?;
         // The local subscription snapshot is emitted before any RPC.
-        self.list = Some((1, 100));
+        self.list = Some((1, usize::MAX));
         self.publish()?;
         if let Some(chat) = self.store.prefs()?.last_chat {
             self.open(WindowSub::unread(1, chat))?;
@@ -1295,6 +1297,7 @@ impl Engine {
         self.list_sweep.clear();
         self.list_cursor = None;
         self.list_more = false;
+        self.more_chats_emitted = None;
         self.refresh_failures.clear();
         self.refused_refreshes.clear();
         let mut lanes = self.inbox.lanes.lock().unwrap();
@@ -1423,10 +1426,14 @@ impl Engine {
                         }
                     }
                     engine.emit(Delta::Prefs(engine.store.prefs()?));
+                    engine.emit_contacts()?;
+                    engine.force_list = true;
                     if engine.window.is_none()
                         && let Some(chat) = engine.store.prefs()?.last_chat
                     {
                         engine.open(WindowSub::unread(1, chat))?;
+                    } else {
+                        engine.publish()?;
                     }
                 }
                 engine.store_mid = Some(p.mid.clone());
@@ -1892,11 +1899,15 @@ impl Engine {
             Intent::Window(w) => self.open(w)?,
             Intent::MoreChats => {
                 if let Some((_, limit)) = &mut self.list {
-                    *limit += 50;
+                    *limit = limit.saturating_add(50);
                 }
                 self.force_list = true;
                 self.publish()?;
-                self.inbox.refresh(Refresh::MoreChats);
+                self.inbox.refresh(if self.list_more {
+                    Refresh::MoreChats
+                } else {
+                    Refresh::ChatList
+                });
             }
             Intent::Page { chat, kind } => {
                 self.chat_changed(&chat);
@@ -2439,6 +2450,8 @@ impl Engine {
                         chat.title = old.title;
                         chat.avatar = old.avatar;
                         chat.member_count = old.member_count;
+                        chat.muted = old.muted;
+                        chat.left = old.left;
                     }
                 }
                 if !next {
@@ -2460,8 +2473,9 @@ impl Engine {
                 if page.more {
                     engine.inbox.refresh(Refresh::MoreChats);
                 }
-                engine.emit(Delta::MoreChats(page.more));
                 engine.publish()?;
+                let has_more_local = engine.has_more_local_chats()?;
+                engine.emit_more_chats(has_more_local);
                 Ok(())
             },
         );
@@ -3098,6 +3112,19 @@ impl Engine {
         );
         Ok(())
     }
+    fn has_more_local_chats(&self) -> Result<bool> {
+        let Some((_, limit)) = self.list else {
+            return Ok(false);
+        };
+        Ok(self.store.chat_list(limit.saturating_add(1), 0)?.len() > limit)
+    }
+    fn emit_more_chats(&mut self, has_more_local: bool) {
+        let more = self.list_more || has_more_local;
+        if self.more_chats_emitted != Some(more) {
+            self.more_chats_emitted = Some(more);
+            self.emit(Delta::MoreChats(more));
+        }
+    }
     fn publish(&mut self) -> Result<()> {
         let changes = self.store.take_changes();
         if let Some((sub, limit)) = self.list
@@ -3106,7 +3133,11 @@ impl Engine {
                 || !changes.drafts_changed.is_empty()
                 || !changes.chats_removed.is_empty())
         {
-            let all = self.store.chat_list(limit, 0)?;
+            let mut all = self.store.chat_list(limit.saturating_add(1), 0)?;
+            let has_more_local = all.len() > limit;
+            if has_more_local {
+                all.truncate(limit);
+            }
             let mut rows = all
                 .iter()
                 .filter(|row| {
@@ -3140,6 +3171,7 @@ impl Engine {
                 remove,
                 order,
             });
+            self.emit_more_chats(has_more_local);
         }
         if let Some(w) = &self.window
             && (self.force_window

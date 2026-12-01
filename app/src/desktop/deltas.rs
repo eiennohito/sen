@@ -136,6 +136,7 @@ impl Desktop {
                 | Delta::Draft { .. }
         );
         if matches!(&d, Delta::Reset) {
+            ui.global::<ChatsState>().set_more_chats(false);
             if let Some(n) = &self.notifications {
                 n.withdraw_all();
             }

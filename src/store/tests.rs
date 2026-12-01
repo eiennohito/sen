@@ -997,7 +997,7 @@ fn v13_migration_preserves_local_data() {
         s.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        15
+        16
     );
     assert_eq!(snapshot(&s.conn), before);
     assert_eq!(
@@ -1024,14 +1024,14 @@ fn newer_schema_is_refused_without_changing_file() {
     let mut s = Store::open(&dir.0).unwrap();
     page(&mut s, &[1, 2], true);
     pending(&mut s, 1);
-    s.conn.pragma_update(None, "user_version", 16).unwrap();
+    s.conn.pragma_update(None, "user_version", 17).unwrap();
     drop(s);
     let path = dir.0.join("store.sqlite3");
     let before = std::fs::read(&path).unwrap();
     let error = Store::open(&dir.0)
         .err()
         .expect("newer store must be refused");
-    assert!(error.to_string().contains("16"), "{error}");
+    assert!(error.to_string().contains("17"), "{error}");
     assert!(error.to_string().contains("newer"), "{error}");
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
@@ -1102,4 +1102,199 @@ fn unknown_chat_counts_arrivals_then_uses_metadata_count() {
     let item = s.chat_item(&chat()).unwrap().unwrap();
     assert_eq!(item.chat.server_unread, 9);
     assert_eq!(item.unread_count, 9);
+}
+
+#[test]
+fn complete_sweep_preserves_chats_with_local_messages_or_drafts() {
+    let mut s = store();
+    let active = ChatInput {
+        id: ChatId("active".into()),
+        title: "Active".into(),
+        last_message_id: Some(id(200)),
+        last_message_ms: Some(200),
+        ..Default::default()
+    };
+    let older_with_history = ChatInput {
+        id: chat(),
+        title: "Older history".into(),
+        last_message_id: Some(id(50)),
+        last_message_ms: Some(50),
+        ..Default::default()
+    };
+    let draft_only = ChatInput {
+        id: ChatId("draft-only".into()),
+        title: "Draft only".into(),
+        ..Default::default()
+    };
+    let empty_phantom = ChatInput {
+        id: ChatId("empty-phantom".into()),
+        title: "Empty phantom".into(),
+        server_unread: 4,
+        ..Default::default()
+    };
+    let explicitly_removed = ChatInput {
+        id: ChatId("explicit-remove".into()),
+        title: "Explicitly removed".into(),
+        ..Default::default()
+    };
+
+    page(&mut s, &[50], true);
+    s.upsert_chats(
+        &[
+            active.clone(),
+            older_with_history.clone(),
+            draft_only.clone(),
+            empty_phantom.clone(),
+            explicitly_removed.clone(),
+        ],
+        false,
+    )
+    .unwrap();
+    s.save_draft(
+        &draft_only.id,
+        &Draft {
+            text: "unsent draft".into(),
+            cursor: 0,
+            anchor: 0,
+            updated: 10,
+            reply: None,
+        },
+    )
+    .unwrap();
+    s.remove_chat(&explicitly_removed.id).unwrap();
+    s.take_changes();
+
+    s.upsert_chats(std::slice::from_ref(&active), true).unwrap();
+    let changes = s.take_changes();
+
+    assert!(!changes.chats_removed.contains(&older_with_history.id));
+    assert!(!changes.chats_removed.contains(&draft_only.id));
+    assert!(changes.chats_removed.contains(&empty_phantom.id));
+    assert!(!changes.chats_removed.contains(&explicitly_removed.id));
+
+    let listed: std::collections::BTreeSet<_> = s
+        .chat_list(10, 0)
+        .unwrap()
+        .into_iter()
+        .map(|item| item.chat.id)
+        .collect();
+    assert!(listed.contains(&active.id));
+    assert!(listed.contains(&older_with_history.id));
+    assert!(listed.contains(&draft_only.id));
+    assert!(!listed.contains(&empty_phantom.id));
+    assert!(!listed.contains(&explicitly_removed.id));
+    assert_eq!(s.chat(&empty_phantom.id).unwrap().unwrap().server_unread, 0);
+}
+
+#[test]
+fn v15_migration_restores_hidden_chats_with_history_without_resurrecting_left_or_empty_chats() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let conn = Connection::open(dir.0.join("store.sqlite3")).unwrap();
+    conn.execute_batch(include_str!("schema.sql")).unwrap();
+    conn.pragma_update(None, "user_version", 15).unwrap();
+    let mut s = Store::initialize(conn).unwrap();
+
+    let restored_history = ChatInput {
+        id: chat(),
+        title: "Restored history".into(),
+        last_message_id: Some(id(10)),
+        last_message_ms: Some(10),
+        ..Default::default()
+    };
+    let restored_draft = ChatInput {
+        id: ChatId("restored-draft".into()),
+        title: "Restored draft".into(),
+        ..Default::default()
+    };
+    let left_group = ChatInput {
+        id: ChatId("left-group".into()),
+        is_group: true,
+        left: true,
+        title: "Left group".into(),
+        ..Default::default()
+    };
+    let empty_removed = ChatInput {
+        id: ChatId("empty-removed".into()),
+        title: "Empty removed".into(),
+        ..Default::default()
+    };
+
+    page(&mut s, &[10], true);
+    s.upsert_chats(
+        &[
+            restored_history.clone(),
+            restored_draft.clone(),
+            left_group.clone(),
+            empty_removed.clone(),
+        ],
+        false,
+    )
+    .unwrap();
+    s.apply_page(&left_group.id, PageKind::Recent, &[input(20)], true)
+        .unwrap();
+    s.save_draft(
+        &restored_draft.id,
+        &Draft {
+            text: "keep me".into(),
+            cursor: 0,
+            anchor: 0,
+            updated: 5,
+            reply: None,
+        },
+    )
+    .unwrap();
+    s.conn.execute("UPDATE chat SET removed=1", []).unwrap();
+    drop(s);
+
+    let reopened = Store::open(&dir.0).unwrap();
+    assert_eq!(
+        reopened
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        16
+    );
+    let listed: std::collections::BTreeSet<_> = reopened
+        .chat_list(10, 0)
+        .unwrap()
+        .into_iter()
+        .map(|item| item.chat.id)
+        .collect();
+    assert!(listed.contains(&restored_history.id));
+    assert!(listed.contains(&restored_draft.id));
+    assert!(!listed.contains(&left_group.id));
+    assert!(!listed.contains(&empty_removed.id));
+}
+
+#[test]
+fn truncated_server_recent_page_joins_older_local_history_without_stuck_gap() {
+    let mut s = store();
+    page(&mut s, &[1, 5, 10], true);
+
+    // Server retention only returns newer messages [50] with reaches_start = true.
+    page(&mut s, &[50], true);
+    let w = s.window(&chat(), Anchor::Latest, 100, 0).unwrap();
+    let ids: Vec<_> = w
+        .rows
+        .iter()
+        .map(|row| row.server_id.clone().unwrap())
+        .collect();
+    assert_eq!(ids, vec![id(1), id(5), id(10), id(50)]);
+    assert!(w.gaps.is_empty());
+    assert!(w.reaches_start);
+
+    // Non-start upper page still leaves a fillable gap until Older confirms start.
+    page(&mut s, &[70, 80], false);
+    let w = s.window(&chat(), Anchor::Latest, 100, 0).unwrap();
+    assert_eq!(w.gaps.len(), 1);
+    assert_eq!(w.gaps[0].before, Some(w.rows[3].key));
+    assert_eq!(w.gaps[0].after, w.rows[4].key);
+
+    let before = w.rows[4].sort.clone();
+    s.apply_page(&chat(), PageKind::Older { before }, &[], true)
+        .unwrap();
+    let w = s.window(&chat(), Anchor::Latest, 100, 0).unwrap();
+    assert!(w.gaps.is_empty());
+    assert!(w.reaches_start);
 }

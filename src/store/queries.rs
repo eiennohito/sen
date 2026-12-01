@@ -228,9 +228,10 @@ impl Store {
                 continue;
             }
             if let Some(previous) = previous_confirmed
-                && !seg
-                    .iter()
-                    .any(|s| s.lo <= previous.sort && row.sort <= s.hi)
+                && !seg.iter().any(|s| {
+                    (s.lo <= previous.sort && row.sort <= s.hi)
+                        || (s.start && s.lo <= row.sort && row.sort <= s.hi)
+                })
             {
                 gaps.push(Gap {
                     before: Some(previous.key),
@@ -384,7 +385,13 @@ impl Store {
             }
             if complete_sweep {
                 let seen: std::collections::BTreeSet<_> = list.iter().map(|i| &i.id).collect();
-                let mut stmt = tx.prepare("SELECT chat_id FROM chat")?;
+                let mut stmt = tx.prepare(
+                    "SELECT c.chat_id FROM chat c
+                     WHERE (c.removed=0 OR c.server_unread<>0)
+                       AND coalesce(c.last_activity,0)=0
+                       AND NOT EXISTS (SELECT 1 FROM message m WHERE m.chat_id=c.chat_id)
+                       AND NOT EXISTS (SELECT 1 FROM draft d WHERE d.chat_id=c.chat_id AND d.text<>'')",
+                )?;
                 let ids = stmt.query_map([], |r| Ok(ChatId(r.get(0)?)))?;
                 for id in ids {
                     let id = id?;

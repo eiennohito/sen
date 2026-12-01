@@ -2175,3 +2175,183 @@ fn retry_while_send_echo_arrives_does_not_send_again() {
         1
     );
 }
+
+#[test]
+fn older_chats_with_history_survive_server_sweep_and_relogin() {
+    let temp = TempDir::new("older-chats-relogin");
+    let fake = FakeBackend::canned();
+    let location = StoreLocation::Account {
+        root: temp.0.join("sen"),
+        cache: temp.0.join("cache"),
+        mid: None,
+    };
+    let mut app = App::new(fake.clone(), location);
+    app.online();
+    app.select("alice");
+    app.body_key("Hello! 日本語も使えます。");
+    app.settle();
+
+    // Server stops returning the older chat in getMessageBoxes(activeOnly=true).
+    fake.configure(|c| {
+        c.chats.retain(|chat| chat.id.0 == "weekend");
+        c.complete_sign_in = true;
+    });
+    fake.set_page(ChatId("alice".into()), vec![]);
+    app.send(Intent::MoreChats);
+    app.settle();
+    assert!(app.state.chats.contains_key(&ChatId("alice".into())));
+    assert!(app.state.chats.contains_key(&ChatId("weekend".into())));
+    assert!(app.state.chat_order.contains(&ChatId("alice".into())));
+    assert!(app.state.chat_order.contains(&ChatId("weekend".into())));
+
+    // Logout keeping local data, then sign back in while the server omits older chats.
+    app.send(Intent::Logout { delete_data: false });
+    app.signed_out();
+    fake.configure(|c| {
+        c.chats.clear();
+        c.complete_sign_in = true;
+    });
+    fake.set_page(ChatId("weekend".into()), vec![]);
+    app.send(Intent::SignIn);
+    app.until(|s| s.connection == Connection::Online);
+    app.settle();
+
+    assert!(app.state.chats.contains_key(&ChatId("alice".into())));
+    assert!(app.state.chats.contains_key(&ChatId("weekend".into())));
+    assert!(app.state.chat_order.contains(&ChatId("alice".into())));
+    assert!(app.state.chat_order.contains(&ChatId("weekend".into())));
+    assert!(app.state.contact("alice").is_some());
+}
+
+#[test]
+fn more_chats_reveals_older_local_chats_past_initial_limit() {
+    use sen::store::{ChatInput, ServerId};
+    let fake = FakeBackend::canned();
+    for i in 0..120 {
+        let id = format!("old-{i:03}");
+        let msg_id = 1000 + i as i64;
+        fake.add_chat(ChatInput {
+            id: ChatId(id.clone()),
+            title: format!("Old chat {i:03}"),
+            last_message_id: Some(ServerId::new(msg_id.to_string()).unwrap()),
+            last_message_ms: Some(1792200000000 + i as i64),
+            ..Default::default()
+        });
+        fake.set_page(
+            ChatId(id.clone()),
+            vec![FakeBackend::message(
+                &id,
+                msg_id,
+                &format!("msg {i}"),
+                false,
+            )],
+        );
+    }
+
+    let mut app = App::new(fake.clone(), StoreLocation::Memory);
+    app.until(|s| s.connection == Connection::Online && s.chat_order.len() == 122);
+    assert!(app.state.chat_order.contains(&ChatId("old-000".into())));
+
+    // Even if the server drops older chats, all 122 local chats remain in the list.
+    fake.configure(|c| c.chats.truncate(10));
+    for i in 0..110 {
+        fake.set_page(ChatId(format!("old-{i:03}")), vec![]);
+    }
+    app.send(Intent::MoreChats);
+    app.settle();
+    assert_eq!(app.state.chat_order.len(), 122);
+    assert!(app.state.chat_order.contains(&ChatId("old-000".into())));
+
+    // An explicit finite subscription limit still paginates local chats via MoreChats.
+    app.send(Intent::ChatList { sub: 1, limit: 50 });
+    app.until_delta(
+        |d| matches!(d, Delta::MoreChats(true)),
+        Duration::from_secs(5),
+    );
+    app.until(|s| s.chat_order.len() == 50);
+
+    app.send(Intent::MoreChats);
+    app.until(|s| s.chat_order.len() == 100);
+    app.send(Intent::MoreChats);
+    app.until_delta(
+        |d| matches!(d, Delta::MoreChats(false)),
+        Duration::from_secs(5),
+    );
+    app.settle();
+    assert_eq!(app.state.chat_order.len(), 122);
+    assert!(app.state.chat_order.contains(&ChatId("old-000".into())));
+}
+
+#[test]
+fn older_local_history_and_new_truncated_server_messages_stay_continuous() {
+    use sen::backend::ProfileAction;
+    use sen::store::{ChatInput, ServerId};
+    let temp = TempDir::new("truncated-history-relogin");
+    let fake = FakeBackend::canned();
+    let location = StoreLocation::Account {
+        root: temp.0.join("sen"),
+        cache: temp.0.join("cache"),
+        mid: None,
+    };
+    let mut app = App::new(fake.clone(), location);
+    app.online();
+    app.select("alice");
+    app.body_key("Hello! 日本語も使えます。");
+    app.send(Intent::ProfileAction(ProfileAction::Mute {
+        chat: ChatId("alice".into()),
+        disabled: true,
+    }));
+    app.until(|s| s.chats[&ChatId("alice".into())].chat.muted);
+
+    // Server getMessageBoxes returns empty title and false muted; local metadata survives.
+    fake.configure(|c| {
+        for chat in &mut c.chats {
+            if chat.id.0 == "alice" {
+                chat.title.clear();
+                chat.muted = false;
+            }
+        }
+    });
+    app.send(Intent::MoreChats);
+    app.settle();
+    assert!(app.state.chats[&ChatId("alice".into())].chat.muted);
+    assert_eq!(app.state.chats[&ChatId("alice".into())].chat.title, "葵");
+
+    // Logout keeping data, then relogin when server only has a single new message.
+    app.send(Intent::Logout { delete_data: false });
+    app.signed_out();
+    fake.configure(|c| {
+        c.complete_sign_in = true;
+        c.chats = vec![ChatInput {
+            id: ChatId("alice".into()),
+            last_message_id: Some(ServerId::new("200").unwrap()),
+            last_message_ms: Some(1792300000200),
+            ..Default::default()
+        }];
+    });
+    fake.set_page(
+        ChatId("alice".into()),
+        vec![FakeBackend::message("alice", 200, "after retention", false)],
+    );
+    app.send(Intent::SignIn);
+    app.until(|s| s.connection == Connection::Online);
+    app.select("alice");
+    app.body_key("after retention");
+    app.settle();
+
+    assert!(app.state.chats[&ChatId("alice".into())].chat.muted);
+    assert!(app.state.gaps.is_empty());
+    assert!(app.state.reaches_start);
+    assert!(
+        app.state
+            .messages
+            .values()
+            .any(|m| m.body.as_text() == "Hello! 日本語も使えます。")
+    );
+    assert!(
+        app.state
+            .messages
+            .values()
+            .any(|m| m.body.as_text() == "after retention")
+    );
+}
