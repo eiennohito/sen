@@ -16,6 +16,7 @@ mod desktop_env;
 #[cfg(feature = "demo")]
 mod dev;
 mod focus;
+mod history_scroll;
 mod reading;
 mod runtime;
 #[cfg(any(test, feature = "demo"))]

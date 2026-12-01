@@ -9,7 +9,7 @@ mod composer;
 mod content;
 mod detail;
 mod friends;
-mod history;
+pub(crate) mod history;
 mod new_chat;
 mod settings;
 mod shell;

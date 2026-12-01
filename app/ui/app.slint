@@ -90,6 +90,8 @@ export component AppWindow inherits Window {
     public function reset-viewer() { layers.reset-viewer(); }
     public function history-scroll(delta: length) { conversation.scroll(delta); }
     public function history-jump(y: length) { conversation.jump(y); }
+    public function history-jump-end() { conversation.jump-end(); }
+    public function history-seek-row(row: int) { conversation.seek-row(row); }
 
     extension := DemoExtension {
         capture-key-pressed(event) => {

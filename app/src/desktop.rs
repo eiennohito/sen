@@ -59,6 +59,21 @@ impl Desktop {
         );
 
         self.presenter.present(ui, &self.state, self.category);
+        let conversation = ui.global::<ConversationState>();
+        if conversation.get_history_virtual() {
+            let text_size = ui.global::<SettingsState>().get_text_size().max(13);
+            let conv_width = presenter::messages::conversation_width(ui);
+            let total = self.history.virtual_scroll.sync_rows(
+                self.presenter.message_estimates(),
+                text_size,
+                conv_width,
+            );
+            callbacks::history::publish_scroll(ui, self, Some(total));
+        } else {
+            self.history.virtual_scroll.reset();
+            conversation.set_scroll_total(0.0);
+            conversation.set_scroll_ratio(0.0);
+        }
         self.refresh_photo_navigation(ui);
         if let Some(notifications) = &self.notifications {
             notifications

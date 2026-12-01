@@ -73,8 +73,10 @@ export component Conversation inherits FocusScope {
     property <int> window-sub: ConversationState.window-sub;
     changed window-sub => { root.loading-delayed = false; loading-timer.restart(); }
     loading-timer := Timer { interval: 300ms; running: ConversationState.window-loading && !root.loading-delayed; triggered => { root.loading-delayed = true; } }
-    property <bool> latest-visible: !ConversationState.following && ConversationState.has-chat;
+    property <bool> latest-visible: !ConversationState.following && ConversationState.has-chat && !ConversationState.window-loading && ConversationState.messages.length > 0;
     property <string> latest-label: ConversationState.new-count > 0 ? "Latest · " + ConversationState.new-count + " new" : "Latest";
+    property <int> virtual-seek-row: -1;
+    property <int> virtual-seek-seq: 0;
 
           VerticalLayout {
             spacing: 0px;
@@ -124,12 +126,16 @@ export component Conversation inherits FocusScope {
                 focus-requested => { history-focus.focus(); }
                 // Arrivals while following jump through ConversationState.latest(); this keeps the
                 // bottom pinned as rows grow, but not against the user's own small scroll steps.
-                changed extent => { if ConversationState.following && !self.dragging && !self.user-scrolling { self.jump(-self.extent); } }
+                changed extent => { if ConversationState.following && !self.dragging && !self.user-scrolling && self.extent + ConversationState.history-y > 1px { root.jump-end(); } }
                 offset <=> ConversationState.history-y;
                 vertical-stretch: 1;
                 scrolled => { ConversationState.following = ConversationState.history-can-follow && self.visible-top == self.inset && !self.dragging && self.extent + ConversationState.history-y <= SettingsState.text-size * 1px; if ConversationState.following { ConversationState.new-count = 0; } ConversationState.history-scrolled(); }
                 virtual: ConversationState.history-virtual; full-height: root.plain-history-height;
                 virtual-height: root.virtual-history-height;
+                external-scroll: ConversationState.history-virtual && ConversationState.scroll-total > 0px;
+                scroll-total: ConversationState.scroll-total;
+                scroll-ratio: ConversationState.scroll-ratio;
+                scrub-to(ratio) => { ConversationState.history-scrub(ratio); }
                 history-focus := FocusScope {
                   y: -history.visible-top - (ConversationState.history-virtual ? 0px : ConversationState.history-y); width: history.width; height: history.height;
                   accessible-role: list; accessible-label: "Message history";
@@ -148,18 +154,54 @@ export component Conversation inherits FocusScope {
                   }
                 }
                 if ConversationState.history-virtual: history-view := ListView {
-                    scrolled => { history.user-scroll(); }
+                    scrolled => { root.virtual-history-height = self.content-height; history.user-scroll(); }
                     width: parent.width; height: parent.height;
-                    changed content-height => { root.virtual-history-height = self.content-height; }
+                    property <length> tracked-height: self.content-height;
+                    property <length> tracked-y: self.content-y;
+                    init => { root.virtual-history-height = self.content-height; }
+                    changed tracked-height => {
+                        root.virtual-history-height = self.content-height;
+                    }
+                    changed tracked-y => {
+                        root.virtual-history-height = self.content-height;
+                        if !history.seek-pending { history.scrolled(); }
+                    }
                     content-y <=> ConversationState.history-y;
                     content-width: self.width; vertical-scrollbar-policy: always-off;
                     horizontal-scrollbar-policy: always-off; accessible-role: none;
+                    property <int> seek-seq: root.virtual-seek-seq;
+                    changed seek-seq => {
+                        if root.virtual-seek-row >= 0 && root.virtual-seek-row < ConversationState.messages.length {
+                            self.ensure-row-visible(root.virtual-seek-row, ScrollBehavior.instant);
+                        }
+                    }
                 for message[i] in ConversationState.messages: Rectangle {
                     property <length> prefix: i == 0 ? 16px + (ConversationState.has-chat ? max(32px, Tokens.small * 1.8) : 0px) : 0px;
                     // The list estimates its height from the delegates it shows, so the last one
                     // always reserves the pill row: sizing it by pill visibility (which follows
                     // scrolling) moved the estimated bottom and re-toggled following in a loop.
                     height: self.prefix + item.preferred-height + (i == ConversationState.messages.length - 1 ? 16px + root.pill-space : 0px);
+                    property <length> viewport-y: self.y + ConversationState.history-y;
+                    property <bool> is-top: (self.viewport-y <= 0px && self.viewport-y + self.height > 0px) || (i == 0 && self.viewport-y > 0px);
+                    init => {
+                        ConversationState.virtual-row-height(i, self.height);
+                    }
+                    changed height => {
+                        ConversationState.virtual-row-height(i, self.height);
+                        if self.is-top { ConversationState.virtual-top-enter(i, max(0px, -self.viewport-y), self.height); }
+                    }
+                    changed is-top => {
+                        if self.is-top {
+                            ConversationState.virtual-top-enter(i, max(0px, -self.viewport-y), self.height);
+                        }
+                    }
+                    changed viewport-y => {
+                        if self.is-top {
+                            ConversationState.virtual-top-enter(i, max(0px, -self.viewport-y), self.height);
+                        } else if i > 0 && self.viewport-y > 0px {
+                            ConversationState.virtual-row-offset(i, self.viewport-y);
+                        }
+                    }
                     if i == 0: HorizontalLayout {
                         x: 16px; y: 16px; width: parent.width - 32px;
                         height: ConversationState.has-chat ? max(32px, Tokens.small * 1.8) : 0px;
@@ -230,7 +272,30 @@ export component Conversation inherits FocusScope {
     public function focus-editor() { composer-surface.focus-editor(); }
     public function focus-history() { history-focus.focus(); }
     public function scroll(delta: length) { history.scroll(delta); history.scrolled(); }
-    public function jump(y: length) { history.jump(y); }
+    public function jump(y: length) {
+        if ConversationState.history-virtual && history.extent > 0px && y < -history.extent {
+            root.jump-end();
+        } else {
+            history.jump(y);
+        }
+    }
+    public function jump-end() {
+        history.cancel-user-scroll();
+        history.begin-seek();
+        if ConversationState.history-virtual && ConversationState.messages.length > 0 {
+            root.virtual-seek-row = ConversationState.messages.length - 1;
+            root.virtual-seek-seq += 1;
+        } else {
+            history.jump(-history.extent);
+        }
+    }
+    public function seek-row(row: int) {
+        history.begin-seek();
+        if ConversationState.history-virtual && row >= 0 && row < ConversationState.messages.length {
+            root.virtual-seek-row = row;
+            root.virtual-seek-seq += 1;
+        }
+    }
     property <ReadingViewport> reading-viewport: { height: history.visible-height, visible-top: history.visible-top, pill-height: root.pill-height, extent: history.extent, dragging: history.dragging };
     changed reading-viewport => { ConversationState.reading-viewport = root.reading-viewport; }
     init => { ConversationState.reading-viewport = root.reading-viewport; }

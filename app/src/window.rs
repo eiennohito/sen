@@ -44,6 +44,20 @@ pub(crate) fn create_app_window() -> Result<AppWindow, slint::PlatformError> {
                 ui.invoke_history_scroll(delta);
             }
         });
+    let weak = ui.as_weak();
+    ui.global::<ConversationState>()
+        .on_history_jump_end(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_history_jump_end();
+            }
+        });
+    let weak = ui.as_weak();
+    ui.global::<ConversationState>()
+        .on_history_seek_row(move |row| {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_history_seek_row(row);
+            }
+        });
     ui.global::<ShellState>().on_quit(|| {
         let _ = slint::quit_event_loop();
     });

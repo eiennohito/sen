@@ -27,6 +27,7 @@ pub(crate) mod model;
 pub struct Presenter {
     chats: Rc<KeyedModel<ChatId, ChatInputs>>,
     messages: Rc<KeyedModel<RowKey, messages::MessageData>>,
+    message_estimates: Vec<(RowKey, f32)>,
     history_chat: Option<ChatId>,
     pub images: Images,
     friends: Rc<KeyedModel<String, people::FriendEntry>>,
@@ -38,6 +39,11 @@ pub struct Presenter {
     status_assets: Vec<Asset>,
     search_fields: search::Fields,
     compose_ids: std::collections::HashSet<String>,
+}
+impl Presenter {
+    pub(crate) fn message_estimates(&self) -> &[(RowKey, f32)] {
+        &self.message_estimates
+    }
 }
 #[derive(Clone, PartialEq)]
 struct MessageInputs {
@@ -60,7 +66,7 @@ pub(crate) struct ChatInputs {
     pub(crate) index: usize,
 }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum RowKey {
+pub(crate) enum RowKey {
     Message(Key),
     Gap(Key),
 }

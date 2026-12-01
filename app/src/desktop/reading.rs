@@ -30,6 +30,7 @@ impl crate::Desktop {
         if let Some(y) = reading::restore(&mut self.history) {
             ui.invoke_history_jump(y);
         }
+        callbacks::history::publish_scroll(ui, self, None);
     }
     pub(crate) fn jump_to_message(&mut self, ui: &AppWindow, key: Key) {
         let origin = reading::return_anchor(

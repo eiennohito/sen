@@ -153,8 +153,90 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
     global_callback!(ui, actions, G, on_history_scrolled, |ui, d| {
         let g = ui.global::<G>();
         let geometry = g.get_reading();
+        let flushed = if !geometry.dragging {
+            d.history.virtual_scroll.finish_seek_if_moved(geometry.y);
+            d.history.virtual_scroll.flush_dirty()
+        } else {
+            None
+        };
+        publish_scroll(&ui, d, flushed);
         for intent in reading::page_older(&mut d.history, &mut d.state, geometry) {
             d.sender.send(intent);
         }
     });
+    global_callback!(ui, actions, G, on_virtual_row_height, |ui, d, index, height| {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let dragging = ui.global::<G>().get_reading().dragging;
+        let total = d.history.virtual_scroll.record_height(index, height, dragging);
+        publish_scroll(&ui, d, total);
+    });
+    global_callback!(
+        ui,
+        actions,
+        G,
+        on_virtual_top_enter,
+        |ui, d, index, offset, height| {
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            let dragging = ui.global::<G>().get_reading().dragging;
+            let total = d
+                .history
+                .virtual_scroll
+                .top_enter(index, offset, height, dragging);
+            publish_scroll(&ui, d, total);
+        }
+    );
+    global_callback!(
+        ui,
+        actions,
+        G,
+        on_virtual_row_offset,
+        |ui, d, index, viewport_y| {
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            if d.history.virtual_scroll.row_offset(index, viewport_y) {
+                publish_scroll(&ui, d, None);
+            }
+        }
+    );
+    global_callback!(ui, actions, G, on_history_scrub, |ui, d, ratio| {
+        let g = ui.global::<G>();
+        let reading = g.get_reading();
+        let extent = g.get_reading_viewport().extent;
+        if let Some(action) = d.history.virtual_scroll.scrub(
+            ratio,
+            reading.height,
+            g.get_history_y(),
+            extent + reading.height,
+        ) {
+            match action {
+                crate::history_scroll::ScrubAction::SetOffset(y) => g.set_history_y(y),
+                crate::history_scroll::ScrubAction::SeekRow(row) => {
+                    ui.invoke_history_seek_row(row)
+                }
+            }
+        }
+    });
+}
+
+pub(crate) fn publish_scroll(ui: &AppWindow, d: &Desktop, new_total: Option<f32>) {
+    let g = ui.global::<G>();
+    if let Some(total) = new_total {
+        g.set_scroll_total(total);
+    }
+    if g.get_history_virtual() {
+        let reading = g.get_reading();
+        let extent = g.get_reading_viewport().extent;
+        let ratio = d.history.virtual_scroll.ratio(
+            reading.height,
+            reading.y,
+            extent + reading.height,
+            g.get_following(),
+        );
+        g.set_scroll_ratio(ratio);
+    }
 }

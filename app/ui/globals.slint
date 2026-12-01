@@ -131,17 +131,18 @@ export global ConversationState {
     in-out property <bool> following: true;
     in-out property <int> new-count;
     in-out property <length> history-y;
+    in-out property <length> scroll-total: 0px;
+    in-out property <float> scroll-ratio: 0;
     callback recover-message(string);
     public function show-history(y: length, latest: bool) {
         self.following = latest;
-        self.history-y = y;
-        if latest { self.history-jump(-self.reading-viewport.extent); }
+        if latest { self.history-jump-end(); } else { self.history-y = y; }
     }
     public function latest() {
         self.latest-request();
         self.following = true;
         self.new-count = 0;
-        self.history-jump(-self.reading-viewport.extent);
+        self.history-jump-end();
     }
     public function reading-key(event: KeyEvent) -> EventResult {
         if ShellState.ime-active { return reject; }
@@ -177,6 +178,12 @@ export global ConversationState {
     callback return-to-message();
     callback history-scroll(length);
     callback history-jump(length);
+    callback history-jump-end();
+    callback history-seek-row(int);
+    callback history-scrub(float);
+    callback virtual-row-height(int, length);
+    callback virtual-top-enter(int, length, length);
+    callback virtual-row-offset(int, length);
 }
 export enum ComposerMode { idle, unavailable, left, offline, ready }
 export global ComposerState {

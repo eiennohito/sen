@@ -5,6 +5,10 @@ export component Pane inherits Rectangle {
     in property <bool> virtual: false;
     in property <length> virtual-height;
     in property <length> full-height: -1px;
+    in property <bool> external-scroll: false;
+    in property <length> scroll-total: 0px;
+    in property <float> scroll-ratio: 0;
+    callback scrub-to(float);
     in property <bool> connection-feedback: false;
     out property <length> inset <=> root.cover-height;
     property <length> cover-height: root.connection-feedback && ShellState.connection-feedback-visible ? ShellState.connection-notice-height : 0px;
@@ -21,12 +25,13 @@ export component Pane inherits Rectangle {
     in-out property <length> offset: 0px;
     out property <length> extent: max(0px, (root.virtual ? root.virtual-height : content.height) - root.height) + root.cover-height;
     out property <bool> dragging: thumb-touch.pressed;
+    changed dragging => { if !self.dragging { root.scrolled(); } }
     callback scrolled();
     callback focus-requested();
     in-out property <length> content-y <=> root.offset;
     out property <length> visible-width: max(0px, root.width - 12px);
     property <bool> scrolling;
-    changed offset => { root.scrolling = true; hide.restart(); if root.virtual && !root.seek-pending { root.scrolled(); } }
+    changed offset => { root.scrolling = true; hide.restart(); }
     hide := Timer { interval: 1s; running: root.scrolling; triggered => { root.scrolling = false; } }
     // True while wheel, key or list scrolling is under way. A virtual list re-estimates its
     // height as rows come into view; callers must not treat that as content growth.
@@ -34,19 +39,21 @@ export component Pane inherits Rectangle {
     user-idle := Timer { interval: 400ms; running: root.user-scrolling; triggered => { root.user-scrolling = false; } }
     function user-moved() { root.user-scrolling = true; user-idle.restart(); }
     clip: true;
-    property <length> seek-y;
-    property <bool> seek-pending;
+    out property <bool> seek-pending;
     seek-settle := Timer {
         interval: 0ms;
         running: root.seek-pending;
-        triggered => { root.offset = max(-root.extent, min(0px, root.seek-y)); root.seek-pending = false; }
+        triggered => { root.seek-pending = false; }
     }
     public function user-scroll() { root.user-moved(); root.seek-pending = false; root.scrolled(); }
-    public function jump(y: length) {
+    public function begin-seek() {
         root.residual = 0px;
-        root.seek-y = max(-root.extent, min(0px, y));
         if root.virtual { root.seek-pending = true; }
-        root.offset = root.seek-y;
+    }
+    public function cancel-user-scroll() { root.user-scrolling = false; }
+    public function jump(y: length) {
+        root.begin-seek();
+        root.offset = max(-root.extent, min(0px, y));
     }
     public function centre(top: length) { root.jump(-max(0px, top - root.visible-height / 2)); }
     public function reveal(index: int, row-height: length) {
@@ -100,7 +107,14 @@ export component Pane inherits Rectangle {
     track := Rectangle {
         x: parent.width - 12px; y: root.visible-top; width: 12px; height: root.visible-height;
         background: transparent;
-        visible: root.extent > 0px;
+        property <length> bar-extent: root.external-scroll ? max(0px, root.scroll-total - root.visible-height) : root.extent;
+        property <float> current-ratio: root.external-scroll
+            ? max(0, min(1, root.scroll-ratio))
+            : (max(0px, min(root.extent, -root.offset)) / max(1px, root.extent));
+        property <float> displayed-ratio: root.external-scroll && thumb-touch.pressed
+            ? thumb-touch.drag-ratio
+            : track.current-ratio;
+        visible: self.bar-extent > 0px;
         thumb := Rectangle {
             x: (parent.width - self.width) / 2; width: 6px;
             animate width { duration: 120ms; easing: ease-out; }
@@ -108,27 +122,48 @@ export component Pane inherits Rectangle {
                 background: Tokens.text-secondary.with-alpha(0.45); width: thumb-touch.has-hover || thumb-touch.pressed ? 10px : 6px;
                 in-out { animate background { duration: 120ms; easing: ease-out; } }
             } ]
-            height: min(track.height, max(32px, track.height * track.height / max(1px, root.height + root.extent)));
-            y: (track.height - self.height) * (max(0px, min(root.extent, -root.offset)) / max(1px, root.extent));
+            height: min(track.height, max(32px, track.height * track.height / max(1px, root.external-scroll ? root.scroll-total : root.height + root.extent)));
+            y: (track.height - self.height) * track.displayed-ratio;
             border-radius: 5px;
             background: Tokens.text-secondary.with-alpha(0);
         }
         thumb-touch := TouchArea {
             property <length> start-offset;
             property <length> start-y;
+            property <float> start-ratio;
+            property <float> drag-ratio;
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    let travel = max(1px, track.height - thumb.height);
                     if self.mouse-y < thumb.y || self.mouse-y > thumb.y + thumb.height {
-                        root.jump(-root.extent * (self.mouse-y / track.height));
+                        let r = max(0, min(1, (self.mouse-y - thumb.height / 2) / travel));
+                        self.drag-ratio = r;
+                        if root.external-scroll {
+                            root.user-moved();
+                            root.scrub-to(r);
+                        } else {
+                            root.jump(-root.extent * r);
+                        }
                         root.scrolled();
+                    } else {
+                        self.drag-ratio = track.current-ratio;
                     }
                     self.start-offset = root.offset;
                     self.start-y = self.mouse-y;
+                    self.start-ratio = self.drag-ratio;
                 }
             }
             moved => {
                 if self.pressed {
-                    root.jump(self.start-offset - (self.mouse-y - self.start-y) * root.extent / max(1px, track.height - thumb.height));
+                    let travel = max(1px, track.height - thumb.height);
+                    let r = max(0, min(1, self.start-ratio + (self.mouse-y - self.start-y) / travel));
+                    self.drag-ratio = r;
+                    if root.external-scroll {
+                        root.user-moved();
+                        root.scrub-to(r);
+                    } else {
+                        root.jump(self.start-offset - (self.mouse-y - self.start-y) * root.extent / travel);
+                    }
                     root.scrolled();
                 }
             }

@@ -22,6 +22,7 @@ pub(crate) struct Reading {
     pub(crate) exposed: BTreeMap<ChatId, ServerId>,
     pub(crate) paging_anchor: Option<Key>,
     pub(crate) restore_anchor: Option<(Key, f32)>,
+    pub(crate) virtual_scroll: crate::history_scroll::VirtualScroll,
 }
 
 impl Reading {
@@ -37,6 +38,7 @@ impl Reading {
         self.gap_geometry.clear();
         self.requested_gaps.clear();
         self.paging_anchor = None;
+        self.virtual_scroll.reset();
     }
     pub(crate) fn jump_to(&mut self, key: Key, offset: f32) {
         self.restore_anchor = Some((key, offset));
@@ -203,6 +205,7 @@ pub(crate) fn page_older(
 ) -> Vec<Intent> {
     let mut intents = Vec::new();
     if view.y >= -30.
+        && !view.dragging
         && !state.reaches_start
         && let Some(chat) = state.selected.clone()
         && let Some((key, before)) = state

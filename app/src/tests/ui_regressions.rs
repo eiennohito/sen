@@ -1067,3 +1067,553 @@ fn small_wheel_steps_leave_the_bottom_of_a_virtual_history() {
     .join()
     .unwrap();
 }
+
+fn setup_mixed_virtual_chat() -> (
+    Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    AppWindow,
+    Runtime,
+    Worker,
+) {
+    let platform = crate::snapshot::install().unwrap();
+    let fake = sen::backend::FakeBackend::canned();
+    let chat = ChatId("mixed-media".into());
+    fake.add_chat(ChatInput {
+        id: chat.clone(),
+        title: "Mixed media".into(),
+        is_group: true,
+        member_count: Some(7),
+        last_message_id: Some(ServerId::new("8078").unwrap()),
+        ..Default::default()
+    });
+    let asset = sen::backend::FakeBackend::asset(false);
+    let rows: Vec<_> = (0..78_usize)
+        .map(|i| {
+            let mut m = sen::backend::FakeBackend::message(
+                "mixed-media",
+                8001 + i as i64,
+                "",
+                i % 3 == 0,
+            );
+            m.sender_id = if m.outgoing {
+                "self".into()
+            } else {
+                format!("user-{}", i % 4)
+            };
+            m.body = if i == 0 {
+                Content::text("M00 start")
+            } else if i == 77 {
+                Content::text("M77 end")
+            } else {
+                match i % 18 {
+                    8..=12 => Content::Photo {
+                        asset: Some(asset.clone()),
+                        size: Some((800, 600)),
+                        album_count: None,
+                        caption: None,
+                    },
+                    13 => Content::Video {
+                        duration: Some(15),
+                        asset: Some(asset.clone()),
+                        preview: Some(asset.clone()),
+                        album_count: None,
+                        caption: None,
+                    },
+                    14 => Content::Sticker {
+                        pkg: "1".into(),
+                        id: "1".into(),
+                        ver: None,
+                        asset: Some(asset.clone()),
+                        text: None,
+                    },
+                    _ => Content::text(format!("M{i:02} {}", "hello ".repeat(1 + (i * 5) % 14))),
+                }
+            };
+            m
+        })
+        .collect();
+    fake.set_page(chat.clone(), rows);
+    let (ui, runtime, worker) = test_window(fake, |d, worker, _| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while d.state.connection != Connection::Online || !d.state.chats.contains_key(&chat) {
+            d.state.apply(
+                worker
+                    .deltas
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap(),
+            );
+        }
+    });
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(980., 720.));
+    runtime.update(|d| {
+        d.state.profile.mid = "self".into();
+        d.open_conversation(&ui, chat.clone());
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let done = runtime.update(|d| {
+            while let Ok(delta) = worker.deltas.try_recv() {
+                d.apply_batch(&ui, [delta]);
+            }
+            !d.state.window_loading && d.state.messages.len() == 78
+        });
+        if done {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "mixed chat did not load in time"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Reopen once all 78 rows are in the local store so the initial window activates virtualization.
+    runtime.update(|d| {
+        d.open_conversation(&ui, chat.clone());
+    });
+    loop {
+        let done = runtime.update(|d| {
+            while let Ok(delta) = worker.deltas.try_recv() {
+                d.apply_batch(&ui, [delta]);
+            }
+            !d.state.window_loading && d.state.messages.len() == 78
+        });
+        if done {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "mixed chat did not reload in time"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..10 {
+        slint::platform::update_timers_and_animations();
+        let _ = ui.window().take_snapshot();
+    }
+    (platform, ui, runtime, worker)
+}
+
+#[test]
+fn virtual_scrollbar_drag_is_monotonic_across_mixed_media() {
+    std::thread::spawn(|| {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::PointerEventButton;
+        let (_platform, ui, runtime, _worker) = setup_mixed_virtual_chat();
+        let frame = || {
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().take_snapshot();
+        };
+        let history_track = || {
+            ElementHandle::find_by_element_id(&ui, "Pane::track")
+                .find(|e| e.absolute_position().x > 900. && e.size().height > 100.)
+                .expect("history scrollbar track missing")
+        };
+        let history_thumb = || {
+            ElementHandle::find_by_element_id(&ui, "Pane::thumb")
+                .find(|e| e.absolute_position().x > 900. && e.size().height > 0.)
+                .expect("history scrollbar thumb missing")
+        };
+        let top_row = || {
+            runtime.update(|d| {
+                let c = ui.global::<ConversationState>();
+                let r = c.get_reading();
+                let ext = c.get_reading_viewport().extent;
+                let s = d.history.virtual_scroll.current_s(r.y, ext + r.height);
+                d.history.virtual_scroll.row_at(s)
+            })
+        };
+
+        let track = history_track();
+        let track_pos = track.absolute_position();
+        let track_size = track.size();
+        let thumb = history_thumb();
+        let initial_thumb_h = thumb.size().height;
+        let thumb_pos = thumb.absolute_position();
+        let x = thumb_pos.x + thumb.size().width / 2.;
+        let bottom_pointer_y = thumb_pos.y + initial_thumb_h / 2.;
+        let top_pointer_y = track_pos.y + initial_thumb_h / 2.;
+
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, bottom_pointer_y),
+        });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(x, bottom_pointer_y),
+            button: PointerEventButton::Left,
+        });
+        frame();
+
+        let mut prev_thumb_y = history_thumb().absolute_position().y;
+        let mut prev_row = top_row();
+        assert!(prev_row > 60, "expected to start near bottom, got row {prev_row}");
+
+        let steps = 40;
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let py = bottom_pointer_y + (top_pointer_y - bottom_pointer_y) * t;
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(x, py),
+            });
+            frame();
+            let th = history_thumb();
+            assert!(
+                (th.size().height - initial_thumb_h).abs() < 0.5,
+                "thumb height changed during upward drag at step {step}: {} vs {initial_thumb_h}",
+                th.size().height
+            );
+            let ty = th.absolute_position().y;
+            assert!(
+                ty <= prev_thumb_y + 0.5,
+                "thumb jumped down during upward drag at step {step}: {ty} > {prev_thumb_y}"
+            );
+            prev_thumb_y = ty;
+            let row = top_row();
+            assert!(
+                row <= prev_row,
+                "top row jumped down during upward drag at step {step}: {row} > {prev_row}"
+            );
+            prev_row = row;
+        }
+        assert_eq!(prev_row, 0, "upward drag did not reach top");
+        assert!(
+            ElementHandle::find_by_element_id(&ui, "Message::body")
+                .any(|e| e.accessible_value().is_some_and(|v| v == "M00 start")),
+            "top message M00 start not visible after dragging to top"
+        );
+
+        let bottom_target_y = track_pos.y + track_size.height - initial_thumb_h / 2.;
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let py = top_pointer_y + (bottom_target_y - top_pointer_y) * t;
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(x, py),
+            });
+            frame();
+            let th = history_thumb();
+            assert!(
+                (th.size().height - initial_thumb_h).abs() < 0.5,
+                "thumb height changed during downward drag at step {step}: {} vs {initial_thumb_h}",
+                th.size().height
+            );
+            let ty = th.absolute_position().y;
+            assert!(
+                ty + 0.5 >= prev_thumb_y,
+                "thumb jumped up during downward drag at step {step}: {ty} < {prev_thumb_y}"
+            );
+            prev_thumb_y = ty;
+            let row = top_row();
+            assert!(
+                row >= prev_row,
+                "top row jumped up during downward drag at step {step}: {row} < {prev_row}"
+            );
+            prev_row = row;
+        }
+
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(x, bottom_target_y),
+            button: PointerEventButton::Left,
+        });
+        frame();
+        assert!(
+            ui.global::<ConversationState>().get_following(),
+            "releasing thumb at bottom did not resume following"
+        );
+        assert!(
+            ElementHandle::find_by_element_id(&ui, "Message::body")
+                .any(|e| e.accessible_value().is_some_and(|v| v == "M77 end")),
+            "bottom message M77 end not visible after dragging to bottom"
+        );
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn latest_button_does_not_blink_when_scrolling_mixed_media() {
+    std::thread::spawn(|| {
+        use i_slint_backend_testing::ElementHandle;
+        let (_platform, ui, _runtime, _worker) = setup_mixed_virtual_chat();
+        let frame = || {
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().take_snapshot();
+        };
+        let c = ui.global::<ConversationState>();
+        assert!(c.get_following());
+        assert!(!visible(&ui, "Latest"));
+
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(600., 400.),
+        });
+        let mut left_bottom = false;
+        for step in 0..80 {
+            ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(600., 400.),
+                delta_x: 0.,
+                delta_y: 40.,
+            });
+            frame();
+            if !c.get_following() {
+                left_bottom = true;
+            }
+            if left_bottom {
+                assert!(
+                    !c.get_following(),
+                    "following blinked back to true at wheel step {step}"
+                );
+                assert!(
+                    visible(&ui, "Latest"),
+                    "Latest button blinked off at wheel step {step}"
+                );
+            }
+        }
+        assert!(left_bottom, "wheel scrolling never left the bottom");
+
+        c.set_window_loading(true);
+        frame();
+        assert!(
+            !visible(&ui, "Latest"),
+            "Latest button stayed visible while window-loading was true"
+        );
+        c.set_window_loading(false);
+        frame();
+        assert!(visible(&ui, "Latest"));
+
+        c.invoke_latest();
+        for step in 0..6 {
+            frame();
+            assert!(
+                c.get_following(),
+                "following blinked off after Latest at settle frame {step}"
+            );
+            assert!(
+                !visible(&ui, "Latest"),
+                "Latest button blinked back on at settle frame {step}"
+            );
+        }
+        assert!(
+            ElementHandle::find_by_element_id(&ui, "Message::body")
+                .any(|e| e.accessible_value().is_some_and(|v| v == "M77 end")),
+            "Latest did not reach bottom message M77 end"
+        );
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn virtual_scrollbar_has_no_bottom_ghost_flickers() {
+    std::thread::spawn(|| {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::PointerEventButton;
+        let (_platform, ui, runtime, _worker) = setup_mixed_virtual_chat();
+        let history_track = || {
+            ElementHandle::find_by_element_id(&ui, "Pane::track")
+                .find(|e| e.absolute_position().x > 900. && e.size().height > 100.)
+                .expect("history scrollbar track missing")
+        };
+        let history_thumb = || {
+            ElementHandle::find_by_element_id(&ui, "Pane::thumb")
+                .find(|e| e.absolute_position().x > 900. && e.size().height > 0.)
+                .expect("history scrollbar thumb missing")
+        };
+        let top_row = || {
+            runtime.update(|d| {
+                let c = ui.global::<ConversationState>();
+                let r = c.get_reading();
+                let ext = c.get_reading_viewport().extent;
+                let s = d.history.virtual_scroll.current_s(r.y, ext + r.height);
+                d.history.virtual_scroll.row_at(s)
+            })
+        };
+
+        let track = history_track();
+        let track_pos = track.absolute_position();
+        let track_size = track.size();
+        let thumb_h = history_thumb().size().height;
+        let travel = (track_size.height - thumb_h).max(1.);
+        let c = ui.global::<ConversationState>();
+        let sample = |context: &str| {
+            let _ = ui.window().take_snapshot();
+            let ratio_a = c.get_scroll_ratio();
+            let thumb_ratio_a =
+                ((history_thumb().absolute_position().y - track_pos.y) / travel).clamp(0., 1.);
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().take_snapshot();
+            let ratio_b = c.get_scroll_ratio();
+            let thumb_ratio_b =
+                ((history_thumb().absolute_position().y - track_pos.y) / travel).clamp(0., 1.);
+            assert!(
+                (ratio_a - ratio_b).abs() <= 0.15,
+                "{context}: in-frame scroll-ratio jump {ratio_a} -> {ratio_b}"
+            );
+            assert!(
+                (thumb_ratio_a - thumb_ratio_b).abs() <= 0.15,
+                "{context}: in-frame thumb ratio jump {thumb_ratio_a} -> {thumb_ratio_b}"
+            );
+            [(ratio_a, thumb_ratio_a), (ratio_b, thumb_ratio_b)]
+        };
+
+        // 1. Wheel scroll UP from bottom: once below 0.90, never spike to >= 0.95 or jump down > 0.08.
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(600., 400.),
+        });
+        let mut prev_ratio = c.get_scroll_ratio();
+        let mut left_bottom = false;
+        for step in 0..80 {
+            ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(600., 400.),
+                delta_x: 0.,
+                delta_y: 80.,
+            });
+            for (phase, (r, tr)) in sample(&format!("wheel up {step}")).into_iter().enumerate() {
+                if r < 0.90 {
+                    left_bottom = true;
+                }
+                if left_bottom {
+                    assert!(
+                        r < 0.95 && tr < 0.95,
+                        "wheel up ghost bottom flicker at step {step} phase {phase}: ratio={r}, thumb={tr}"
+                    );
+                    assert!(
+                        r <= prev_ratio + 0.08 && tr <= prev_ratio + 0.08,
+                        "wheel up jumped down at step {step} phase {phase}: prev={prev_ratio}, ratio={r}, thumb={tr}"
+                    );
+                }
+                prev_ratio = r;
+            }
+        }
+        assert!(left_bottom, "wheel scroll up did not leave bottom");
+
+        // 2. Scroll to top, then wheel scroll DOWN: while top_row < 55, never spike to >= 0.95 or jump > 0.08.
+        c.invoke_history_jump(0.);
+        for _ in 0..5 {
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().take_snapshot();
+        }
+        prev_ratio = c.get_scroll_ratio();
+        assert!(prev_ratio <= 0.05, "jump(0) did not reach top: {prev_ratio}");
+        for step in 0..80 {
+            ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(600., 400.),
+                delta_x: 0.,
+                delta_y: -80.,
+            });
+            let current_top = top_row();
+            for (phase, (r, tr)) in sample(&format!("wheel down {step}")).into_iter().enumerate() {
+                if current_top < 55 {
+                    assert!(
+                        r < 0.95 && tr < 0.95,
+                        "wheel down ghost bottom flicker at step {step} phase {phase} (top_row={current_top}): ratio={r}, thumb={tr}"
+                    );
+                    assert!(
+                        r <= prev_ratio + 0.08 && tr <= prev_ratio + 0.08,
+                        "wheel down jumped ahead at step {step} phase {phase} (top_row={current_top}): prev={prev_ratio}, ratio={r}, thumb={tr}"
+                    );
+                }
+                prev_ratio = r;
+            }
+        }
+
+        // 3. Track click at ~30% from bottom, and track click at ~60% from top.
+        c.invoke_latest();
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().take_snapshot();
+        }
+        assert!(c.get_following());
+        let track_x = track_pos.x + track_size.width / 2.;
+        let click_30_y = track_pos.y + thumb_h / 2. + travel * 0.30;
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(track_x, click_30_y),
+        });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(track_x, click_30_y),
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(track_x, click_30_y),
+            button: PointerEventButton::Left,
+        });
+        for settle in 0..6 {
+            for (phase, (r, tr)) in sample(&format!("track click 30% settle {settle}"))
+                .into_iter()
+                .enumerate()
+            {
+                assert!(
+                    r > 0.05 && r < 0.95 && tr > 0.05 && tr < 0.95,
+                    "track click 30% flickered to endpoint at settle {settle} phase {phase}: ratio={r}, thumb={tr}"
+                );
+            }
+        }
+
+        c.invoke_history_jump(0.);
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().take_snapshot();
+        }
+        let click_60_y = track_pos.y + thumb_h / 2. + travel * 0.60;
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(track_x, click_60_y),
+        });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(track_x, click_60_y),
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(track_x, click_60_y),
+            button: PointerEventButton::Left,
+        });
+        for settle in 0..6 {
+            for (phase, (r, tr)) in sample(&format!("track click 60% settle {settle}"))
+                .into_iter()
+                .enumerate()
+            {
+                assert!(
+                    r > 0.05 && r < 0.95 && tr > 0.05 && tr < 0.95,
+                    "track click 60% flickered to endpoint at settle {settle} phase {phase}: ratio={r}, thumb={tr}"
+                );
+            }
+        }
+
+        // 4. Drag thumb from ~60% to ~40% and release; verify no bottom flicker on release or settle.
+        let thumb_now = history_thumb();
+        let drag_start_y = thumb_now.absolute_position().y + thumb_now.size().height / 2.;
+        let drag_target_y = track_pos.y + thumb_h / 2. + travel * 0.40;
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(track_x, drag_start_y),
+        });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(track_x, drag_start_y),
+            button: PointerEventButton::Left,
+        });
+        let _ = sample("drag start");
+        for step in 1..=10 {
+            let py = drag_start_y + (drag_target_y - drag_start_y) * (step as f32 / 10.);
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(track_x, py),
+            });
+            for (phase, (r, tr)) in sample(&format!("drag step {step}")).into_iter().enumerate() {
+                assert!(
+                    r < 0.95 && tr < 0.95,
+                    "drag step {step} phase {phase} flickered to bottom: ratio={r}, thumb={tr}"
+                );
+            }
+        }
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(track_x, drag_target_y),
+            button: PointerEventButton::Left,
+        });
+        for settle in 0..6 {
+            for (phase, (r, tr)) in sample(&format!("drag release settle {settle}"))
+                .into_iter()
+                .enumerate()
+            {
+                assert!(
+                    r < 0.95 && tr < 0.95,
+                    "drag release flickered to bottom at settle {settle} phase {phase}: ratio={r}, thumb={tr}"
+                );
+            }
+        }
+    })
+    .join()
+    .unwrap();
+}
