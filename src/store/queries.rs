@@ -389,7 +389,10 @@ impl Store {
                 for id in ids {
                     let id = id?;
                     if !seen.contains(&id) {
-                        tx.execute("UPDATE chat SET removed=1 WHERE chat_id=?", [&id.0])?;
+                        tx.execute(
+                            "UPDATE chat SET removed=1, server_unread=0 WHERE chat_id=?",
+                            [&id.0],
+                        )?;
                         c.chats_changed.insert(id.clone());
                         c.chats_removed.insert(id);
                     }

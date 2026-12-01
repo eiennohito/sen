@@ -23,6 +23,9 @@ use crate::store::{
 use assets::{Asset, ImageCache};
 use std::{collections::HashMap, sync::Arc};
 
+/// Official LINE service notification account whose phone-only alerts are withheld from secondary clients.
+const LINE_SERVICE_MID: &str = "Utwq4_6SXyTZ0wbGHBJArsn0vQ3P2AyJ42u_1XuJEuEI";
+
 pub struct ChatPage {
     pub chats: Vec<ChatInput>,
     pub previews: Vec<MessageInput>,
@@ -349,6 +352,16 @@ impl Client {
                         })
                 })
             });
+            if id == LINE_SERVICE_MID && last.is_none() {
+                continue;
+            }
+            let server_unread = if last.is_none() {
+                0
+            } else {
+                wire_number(&entry["unreadCount"])
+                    .map(|n: u64| n as u32)
+                    .unwrap_or(0)
+            };
             let timestamp_ms = last.map(message_timestamp).unwrap_or(0);
             let preview = last.map(|m| self.message(&id, m)).transpose()?.flatten();
             let last_message_id = preview.as_ref().map(|m| m.server_id.clone());
@@ -356,9 +369,7 @@ impl Client {
                 previews.push(message);
             }
             chats.push(ChatInput {
-                server_unread: wire_number(&entry["unreadCount"])
-                    .map(|n: u64| n as u32)
-                    .unwrap_or(0),
+                server_unread,
                 last_read_server_id: entry["lastSeenMessageId"]
                     .as_str()
                     .and_then(|id| ServerId::new(id).ok()),

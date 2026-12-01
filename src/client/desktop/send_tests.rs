@@ -654,3 +654,92 @@ fn online_profile_signs_out_when_server_has_newer_own_key() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn chats_zero_unread_without_last_messages_and_omit_empty_line_service_box() -> Result<()> {
+    let api = Api::without_crypto()?;
+    let (mut client, root) = client(api);
+    let page1 = json!({
+        "code": 0,
+        "message": "OK",
+        "data": {
+            "hasNext": true,
+            "messageBoxes": [
+                {
+                    "id": "U00000000000000000000000000000002",
+                    "unreadCount": "2",
+                    "lastMessages": [{
+                        "id": "101",
+                        "from": "U00000000000000000000000000000002",
+                        "to": "U00000000000000000000000000000001",
+                        "createdTime": "1700000000000",
+                        "contentType": 0,
+                        "text": "hello"
+                    }]
+                },
+                {
+                    "id": "U00000000000000000000000000000003",
+                    "unreadCount": "3",
+                    "lastMessages": []
+                },
+                {
+                    "id": LINE_SERVICE_MID,
+                    "unreadCount": "2",
+                    "lastMessages": []
+                }
+            ]
+        }
+    });
+    let page2 = json!({
+        "code": 0,
+        "message": "OK",
+        "data": {
+            "hasNext": false,
+            "messageBoxes": [
+                {
+                    "id": LINE_SERVICE_MID,
+                    "unreadCount": "1",
+                    "lastMessages": [{
+                        "id": "201",
+                        "from": LINE_SERVICE_MID,
+                        "to": "U00000000000000000000000000000001",
+                        "createdTime": "1700000001000",
+                        "contentType": 0,
+                        "text": "notice"
+                    }]
+                }
+            ]
+        }
+    });
+    let (http, server) = server_responses(vec![
+        (
+            "/api/talk/thrift/Talk/TalkService/getMessageBoxes",
+            Box::new(move |_| (200, page1)),
+        ),
+        (
+            "/api/talk/thrift/Talk/TalkService/getMessageBoxes",
+            Box::new(move |_| (200, page2)),
+        ),
+    ]);
+    client.api.http = http;
+
+    let first = client.chats(None)?;
+    assert_eq!(first.chats.len(), 2);
+    assert_eq!(first.chats[0].id.0, "U00000000000000000000000000000002");
+    assert_eq!(first.chats[0].server_unread, 2);
+    assert_eq!(first.previews.len(), 1);
+    assert_eq!(first.chats[1].id.0, "U00000000000000000000000000000003");
+    assert_eq!(first.chats[1].server_unread, 0);
+    assert_eq!(first.cursor.as_deref(), Some(LINE_SERVICE_MID));
+
+    let second = client.chats(first.cursor.as_deref())?;
+    assert_eq!(second.chats.len(), 1);
+    assert_eq!(second.chats[0].id.0, LINE_SERVICE_MID);
+    assert_eq!(second.chats[0].server_unread, 1);
+    assert_eq!(second.previews.len(), 1);
+    assert_eq!(second.previews[0].body.as_text(), "notice");
+
+    server.join().unwrap();
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

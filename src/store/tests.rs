@@ -365,13 +365,26 @@ fn chat_list_sweeps_metadata_and_activity_do_not_regress() {
     assert_eq!(list[0].preview.as_ref().unwrap().server_id, Some(id(50)));
     assert!(!s.needs_refresh(&chat()).unwrap());
     s.take_changes();
-    s.upsert_chats(&[a], true).unwrap();
+    s.upsert_chats(std::slice::from_ref(&a), true).unwrap();
     let changes = s.take_changes();
     assert!(changes.chats_removed.contains(&b.id));
     assert!(!s.chat(&b.id).unwrap().unwrap().left);
     assert_eq!(s.chat_list(10, 0).unwrap().len(), 1);
-    s.upsert_chats(&[b], false).unwrap();
+    s.upsert_chats(std::slice::from_ref(&b), false).unwrap();
     assert_eq!(s.chat_list(1, 1).unwrap().len(), 1);
+    s.upsert_chats(
+        &[ChatInput {
+            server_unread: 2,
+            ..b.clone()
+        }],
+        false,
+    )
+    .unwrap();
+    assert_eq!(s.chat_item(&b.id).unwrap().unwrap().unread_count, 2);
+    s.upsert_chats(&[a], true).unwrap();
+    assert_eq!(s.chat(&b.id).unwrap().unwrap().server_unread, 0);
+    s.upsert_details(std::slice::from_ref(&b)).unwrap();
+    assert_eq!(s.chat_item(&b.id).unwrap().unwrap().unread_count, 0);
 }
 #[test]
 fn unread_read_markers_and_partial_acknowledgements() {
