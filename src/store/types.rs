@@ -175,9 +175,32 @@ pub struct ContactProfile {
     pub relation: Option<i32>,
     pub invited: bool,
     #[serde(rename = "type")]
-    pub account_type: i32,
+    pub contact_type: i32,
+    #[serde(rename = "capableBuddy")]
+    pub capable_buddy: bool,
+    #[serde(rename = "status")]
+    pub contact_status: Option<i32>,
     #[serde(rename = "favoriteTime", deserialize_with = "optional_number")]
     pub favorite_time: Option<i64>,
+}
+impl ContactProfile {
+    /// Official accounts / bots carry `capableBuddy: true` or `type == PROMOTION_BOT (8)`.
+    pub fn is_official_account(&self) -> bool {
+        self.capable_buddy || self.contact_type == 8
+    }
+    /// LINE `ContactStatus::FRIEND` (1), or (when status is absent in migrated/synthetic rows)
+    /// `ContactRelation::ONEWAY` (0) / `BOTH` (1).
+    pub fn is_friend_relation(&self) -> bool {
+        match self.contact_status {
+            Some(1) => true,
+            Some(_) => false,
+            None => matches!(self.relation, Some(0 | 1)),
+        }
+    }
+    /// LINE `ContactStatus::{FRIEND_BLOCKED (2), RECOMMEND_BLOCKED (4), DELETED_BLOCKED (6)}`.
+    pub fn is_blocked(&self) -> bool {
+        matches!(self.contact_status, Some(2 | 4 | 6))
+    }
 }
 fn optional_number<'de, D: serde::Deserializer<'de>>(
     d: D,

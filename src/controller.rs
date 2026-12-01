@@ -174,27 +174,34 @@ impl AppState {
                 .iter()
                 .any(|m| m.is_self && m.contact.id == mid)
     }
+    fn contact_is_friend(&self, mid: &str, f: &Friend) -> bool {
+        f.profile.is_friend_relation()
+            || (f.profile.contact_status.is_none()
+                && f.profile.relation.is_none()
+                && self.friends.iter().any(|r| r.id == mid && !r.group))
+    }
     pub fn profile_friend(&self, mid: &str) -> bool {
         !self.profile_own(mid)
-            && self.contact(mid).is_some_and(|f| {
-                f.profile.account_type == 0
-                    && (f.profile.relation == Some(0)
-                        || (f.profile.relation.is_none()
-                            && self.friends.iter().any(|r| r.id == mid && !r.group)))
-            })
+            && self
+                .contact(mid)
+                .is_some_and(|f| !f.profile.is_official_account() && self.contact_is_friend(mid, f))
     }
     pub fn profile_addable(&self, mid: &str) -> bool {
         !self.profile_own(mid)
-            && !self.profile_friend(mid)
-            && self
-                .contact(mid)
-                .is_some_and(|f| f.name.is_some() && f.profile.account_type == 0)
+            && self.contact(mid).is_some_and(|f| {
+                !self.contact_is_friend(mid, f)
+                    && !f.profile.is_blocked()
+                    && !f.profile.is_official_account()
+                    && f.name.is_some()
+            })
     }
     pub fn profile_available(&self, mid: &str) -> bool {
-        let friend = self.profile_friend(mid);
         !self.profile_own(mid)
             && self.contact(mid).is_some_and(|f| {
-                friend || (f.name.is_some() && self.chats.contains_key(&ChatId(mid.into())))
+                self.contact_is_friend(mid, f)
+                    || (f.name.is_some()
+                        && !f.profile.is_blocked()
+                        && self.chats.contains_key(&ChatId(mid.into())))
             })
     }
     pub fn push_detail(&mut self, page: DetailPage) {
@@ -325,9 +332,15 @@ impl AppState {
                 self.submitting = None;
             }
             Delta::Contact(row) => {
-                for f in &mut self.friends {
-                    if f.id == row.id {
-                        *f = row.clone();
+                if !row.group {
+                    if row.profile.is_friend_relation() {
+                        if let Some(existing) = self.friends.iter_mut().find(|f| f.id == row.id) {
+                            *existing = row.clone();
+                        } else {
+                            self.friends.push(row.clone());
+                        }
+                    } else {
+                        self.friends.retain(|f| f.id != row.id || f.group);
                     }
                 }
                 for member in &mut self.members {
@@ -381,7 +394,7 @@ impl AppState {
                 }
                 self.friends = rows
                     .into_iter()
-                    .filter(|r| r.group || r.profile.relation == Some(0))
+                    .filter(|r| r.group || r.profile.is_friend_relation())
                     .collect();
             }
             Delta::Members { chat, rows } if self.selected.as_ref() == Some(&chat) => {
@@ -624,7 +637,155 @@ mod content_model_tests {
         assert!(!state.profile_available("member"));
         let contact = state.contacts.get_mut("member").unwrap();
         contact.name = Some("Official".into());
-        contact.profile.account_type = 1;
+        contact.profile.capable_buddy = true;
         assert!(!state.profile_addable("member"));
+    }
+
+    #[test]
+    fn contact_types_official_accounts_and_blocked_follow_line_profile_rules() {
+        let mut state = AppState::default();
+        for contact_type in [0, 1, 3, 4, 7, 9] {
+            let id = format!("friend-{contact_type}");
+            state.contacts.insert(
+                id.clone(),
+                Friend {
+                    id: id.clone(),
+                    name: Some("Human".into()),
+                    profile: ContactProfile {
+                        contact_type,
+                        contact_status: Some(1),
+                        relation: Some(0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            assert!(state.profile_friend(&id), "type {contact_type}");
+            assert!(state.profile_available(&id), "type {contact_type}");
+            assert!(!state.profile_addable(&id), "type {contact_type}");
+        }
+        // Legacy rows without contact_status fall back to ONEWAY (0) / BOTH (1).
+        for relation in [0, 1] {
+            let id = format!("legacy-{relation}");
+            state.contacts.insert(
+                id.clone(),
+                Friend {
+                    id: id.clone(),
+                    name: Some("Legacy".into()),
+                    profile: ContactProfile {
+                        contact_type: 7,
+                        relation: Some(relation),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            assert!(state.profile_friend(&id), "relation {relation}");
+            assert!(state.profile_available(&id), "relation {relation}");
+        }
+        // Friended Official Accounts are chat-available without friend rename/add actions.
+        for (id, contact_type, capable_buddy) in [("oa-buddy", 0, true), ("oa-promo", 8, false)] {
+            state.contacts.insert(
+                id.into(),
+                Friend {
+                    id: id.into(),
+                    name: Some("Official".into()),
+                    profile: ContactProfile {
+                        contact_type,
+                        capable_buddy,
+                        contact_status: Some(1),
+                        relation: Some(0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            assert!(!state.profile_friend(id), "{id}");
+            assert!(!state.profile_addable(id), "{id}");
+            assert!(state.profile_available(id), "{id}");
+        }
+        // Non-friend recommended human is addable but not messageable without a chat.
+        state.contacts.insert(
+            "rec".into(),
+            Friend {
+                id: "rec".into(),
+                name: Some("Recommended".into()),
+                profile: ContactProfile {
+                    contact_type: 7,
+                    contact_status: Some(3),
+                    relation: Some(2),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(!state.profile_friend("rec"));
+        assert!(state.profile_addable("rec"));
+        assert!(!state.profile_available("rec"));
+        // Non-friend OA is not addable; chat-available only when a chat exists.
+        state.contacts.insert(
+            "oa-nonfriend".into(),
+            Friend {
+                id: "oa-nonfriend".into(),
+                name: Some("OA".into()),
+                profile: ContactProfile {
+                    capable_buddy: true,
+                    contact_status: Some(0),
+                    relation: Some(2),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(!state.profile_addable("oa-nonfriend"));
+        assert!(!state.profile_available("oa-nonfriend"));
+        state.chats.insert(
+            ChatId("oa-nonfriend".into()),
+            ChatListItem {
+                chat: ChatInput {
+                    id: ChatId("oa-nonfriend".into()),
+                    ..Default::default()
+                },
+                unread_count: 0,
+                preview: None,
+                activity_ms: 0,
+                failed_count: 0,
+                draft: None,
+            },
+        );
+        assert!(state.profile_available("oa-nonfriend"));
+        // Blocked friend cannot be messaged, renamed, or re-added.
+        state.contacts.insert(
+            "blocked".into(),
+            Friend {
+                id: "blocked".into(),
+                name: Some("Blocked".into()),
+                profile: ContactProfile {
+                    contact_status: Some(2),
+                    relation: Some(0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(!state.profile_friend("blocked"));
+        assert!(!state.profile_addable("blocked"));
+        assert!(!state.profile_available("blocked"));
+        // Delta::Contact transitioning a contact into a friend updates self.friends.
+        let promoted = Friend {
+            id: "rec".into(),
+            name: Some("Recommended".into()),
+            profile: ContactProfile {
+                contact_type: 7,
+                contact_status: Some(1),
+                relation: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state.apply(Delta::Contact(promoted));
+        assert!(state.friends.iter().any(|f| f.id == "rec"));
+        assert!(state.profile_friend("rec"));
+        assert!(state.profile_available("rec"));
     }
 }

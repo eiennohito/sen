@@ -1809,6 +1809,7 @@ impl Engine {
                                             row.name = Some(name.clone());
                                         } else {
                                             row.profile.relation = Some(0);
+                                            row.profile.contact_status = Some(1);
                                         }
                                         engine.store.save_contacts(std::slice::from_ref(&row))?;
                                         engine.emit_contacts()?;
@@ -2569,7 +2570,7 @@ impl Engine {
                     move |b| b.contact(&net),
                     move |engine, data| {
                         if let Some(row) = data {
-                            if row.profile.relation == Some(2) {
+                            if !row.profile.is_friend_relation() {
                                 engine.inbox.refresh(Refresh::Notice(mid.clone()));
                             }
                             engine.store.save_contacts(std::slice::from_ref(&row))?;
@@ -2642,7 +2643,7 @@ impl Engine {
                             if engine
                                 .store
                                 .contact(&member.contact.id)?
-                                .is_some_and(|v| v.profile.relation == Some(0))
+                                .is_some_and(|v| v.profile.is_friend_relation())
                             {
                                 continue;
                             }
@@ -2896,7 +2897,10 @@ impl Engine {
             }
             StreamEvent::Raw(raw) => {
                 let data = &raw.data;
-                if raw.kind == OperationType::UpdateProfile {
+                if matches!(
+                    raw.kind,
+                    OperationType::UpdateProfile | OperationType::RegisterE2eePublicKey
+                ) {
                     self.inbox.refresh(Refresh::Profile);
                 }
                 if crate::client::wire_number(&data["revision"])
@@ -2938,11 +2942,47 @@ impl Engine {
                     }
                 }
 
+                let retry_chat = matches!(
+                    raw.kind,
+                    OperationType::SendMessage
+                        | OperationType::ReceiveMessage
+                        | OperationType::SendContent
+                )
+                .then(|| {
+                    let message = &raw.data["message"];
+                    let from = message["from"].as_str().unwrap_or_default();
+                    let to = message["to"].as_str().unwrap_or_default();
+                    let my_mid = self
+                        .store
+                        .account()
+                        .ok()
+                        .map(|account| account.own_mid)
+                        .unwrap_or_default();
+                    let chat = if crate::store::mid_kind(to) == Some(crate::store::MidKind::User)
+                        && !from.is_empty()
+                        && from != my_mid
+                    {
+                        from
+                    } else {
+                        to
+                    };
+                    (!chat.is_empty()).then(|| ChatId(chat.into()))
+                });
                 self.rpc(
                     move |backend| backend.decode(raw),
                     move |engine, result, current| {
-                        if current && let Ok(operation) = result {
-                            engine.live(StreamEvent::Operation(operation))?;
+                        if current {
+                            match result {
+                                Ok(operation) => engine.live(StreamEvent::Operation(operation))?,
+                                Err(_) => {
+                                    if let Some(chat) = retry_chat {
+                                        engine.inbox.refresh(Refresh::ChatList);
+                                        if let Some(chat) = chat {
+                                            engine.inbox.refresh(Refresh::Recent(chat));
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Ok(())
                     },

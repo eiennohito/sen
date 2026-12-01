@@ -73,7 +73,7 @@ CREATE TABLE draft(
 
 CREATE TABLE preferences(singleton INTEGER PRIMARY KEY CHECK(singleton=1),value TEXT NOT NULL);
 
-CREATE TABLE contact(mid TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL,is_group INTEGER NOT NULL,avatar TEXT,member_count INTEGER,original_name TEXT,overridden_name TEXT,relation INTEGER,account_type INTEGER NOT NULL,favorite_time INTEGER, status_metadata TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE contact(mid TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL,is_group INTEGER NOT NULL,avatar TEXT,member_count INTEGER,original_name TEXT,overridden_name TEXT,relation INTEGER,account_type INTEGER NOT NULL,favorite_time INTEGER, status_metadata TEXT NOT NULL DEFAULT '{}', capable_buddy INTEGER NOT NULL DEFAULT 0, contact_status INTEGER);
 
 CREATE TABLE member(chat_id TEXT NOT NULL REFERENCES chat(chat_id),mid TEXT NOT NULL REFERENCES contact(mid),is_self INTEGER NOT NULL,invited INTEGER NOT NULL,PRIMARY KEY(chat_id,mid));
 

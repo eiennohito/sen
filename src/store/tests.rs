@@ -930,7 +930,14 @@ fn v13_migration_preserves_local_data() {
     s.conn
         .execute("UPDATE chat SET unread_stale=1", [])
         .unwrap();
-    // Compare all persisted rows, omitting only the column being removed.
+    s.conn
+        .execute(
+            "INSERT INTO contact(mid,name,status,is_group,avatar,member_count,original_name,overridden_name,relation,account_type,favorite_time,status_metadata)
+             VALUES('legacy-qr-friend','QR Friend','hi',0,NULL,NULL,'QR Friend',NULL,0,7,NULL,'{}')",
+            [],
+        )
+        .unwrap();
+    // Compare all persisted rows, omitting only removed or newly defaulted columns.
     let snapshot = |conn: &Connection| {
         let tables: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
@@ -945,7 +952,7 @@ fn v13_migration_preserves_local_data() {
                 let columns: Vec<String> = conn
                     .prepare(&format!(
                         "SELECT name FROM pragma_table_info('{table}')
-                     WHERE name != 'unread_stale' ORDER BY cid"
+                     WHERE name NOT IN ('unread_stale','capable_buddy','contact_status') ORDER BY cid"
                     ))
                     .unwrap()
                     .query_map([], |r| r.get(0))
@@ -977,7 +984,7 @@ fn v13_migration_preserves_local_data() {
         s.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        14
+        15
     );
     assert_eq!(snapshot(&s.conn), before);
     assert_eq!(
@@ -990,6 +997,12 @@ fn v13_migration_preserves_local_data() {
             .unwrap(),
         0
     );
+    let migrated_contact = s.contact("legacy-qr-friend").unwrap().unwrap();
+    assert_eq!(migrated_contact.profile.contact_type, 7);
+    assert!(migrated_contact.profile.is_friend_relation());
+    assert!(!migrated_contact.profile.is_official_account());
+    assert!(!migrated_contact.profile.capable_buddy);
+    assert_eq!(migrated_contact.profile.contact_status, None);
 }
 
 #[test]
@@ -998,16 +1011,53 @@ fn newer_schema_is_refused_without_changing_file() {
     let mut s = Store::open(&dir.0).unwrap();
     page(&mut s, &[1, 2], true);
     pending(&mut s, 1);
-    s.conn.pragma_update(None, "user_version", 15).unwrap();
+    s.conn.pragma_update(None, "user_version", 16).unwrap();
     drop(s);
     let path = dir.0.join("store.sqlite3");
     let before = std::fs::read(&path).unwrap();
     let error = Store::open(&dir.0)
         .err()
         .expect("newer store must be refused");
-    assert!(error.to_string().contains("15"), "{error}");
+    assert!(error.to_string().contains("16"), "{error}");
     assert!(error.to_string().contains("newer"), "{error}");
     assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn undecryptable_row_is_replaced_by_decrypted_page_and_never_downgrades() {
+    let mut s = store();
+    let mut live_fail = input(1);
+    live_fail.body = Content::Undecryptable;
+    s.apply_operation(
+        &LiveOperation {
+            revision: 50,
+            replay: false,
+            op: Operation::Message(Box::new(live_fail)),
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(all(&s)[0].body, Content::Undecryptable);
+
+    let mut healed = input(1);
+    healed.body = Content::text("decrypted text");
+    healed.rev = 0;
+    s.apply_page(&chat(), PageKind::Recent, &[healed], true)
+        .unwrap();
+    assert_eq!(all(&s)[0].body, Content::text("decrypted text"));
+
+    let mut later_fail = input(1);
+    later_fail.body = Content::Undecryptable;
+    s.apply_operation(
+        &LiveOperation {
+            revision: 60,
+            replay: false,
+            op: Operation::Message(Box::new(later_fail)),
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(all(&s)[0].body, Content::text("decrypted text"));
 }
 
 #[test]

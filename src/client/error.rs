@@ -42,6 +42,8 @@ pub enum SignOutReason {
     TokenRefresh,
     #[error("the session belongs to another account")]
     IdentityChanged,
+    #[error("your encryption keys changed on your phone")]
+    E2eeKeysOutdated,
     #[error("{0}")]
     Unavailable(SignInFailure),
 }
@@ -344,10 +346,6 @@ impl super::desktop::assets::Failure {
                 | Self::Http(403 | 408 | 429 | 500..=599)
         )
     }
-}
-
-pub(crate) fn transport_loss(error: &anyhow::Error) -> bool {
-    matches!(classify(error), Failure::NotDelivered | Failure::Unanswered)
 }
 
 impl RpcError {

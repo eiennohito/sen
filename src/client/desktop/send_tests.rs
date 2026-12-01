@@ -215,6 +215,51 @@ fn refused_key_fetch_renders_undecryptable_and_loads_following_messages() -> Res
 }
 
 #[test]
+fn retryable_key_fetch_errors_propagate_instead_of_marking_undecryptable() -> Result<()> {
+    let module = crate::test_support::installed_module();
+
+    for (status, body) in [(200, wire_fixture::talk(115)), (503, json!({}))] {
+        let api = Api::new(&module)?;
+        let (mut client, root) = client(api);
+        let own = client
+            .api
+            .rt
+            .static_call(Call::Curve25519KeyGenerate, &[1])?;
+        client.api.own_keys.insert(99, own);
+        let encrypted = json!({"id":"101","from":"U00000000000000000000000000000002","to":"U00000000000000000000000000000001","chunks":["", "", "", "AAAAKg==", "AAAAYw=="],"contentType":0});
+        let page = json!({"code":0,"message":"OK","data":[encrypted.clone()]});
+        let page_body = body.clone();
+        let op_body = body;
+        let (http, server) = server_responses(vec![
+            (
+                "/api/talk/thrift/Talk/TalkService/getRecentMessagesV2",
+                Box::new(move |_| (200, page)),
+            ),
+            (
+                "/api/talk/thrift/Talk/TalkService/getE2EEPublicKey",
+                Box::new(move |_| (status, page_body)),
+            ),
+            (
+                "/api/talk/thrift/Talk/TalkService/getE2EEPublicKey",
+                Box::new(move |_| (status, op_body)),
+            ),
+        ]);
+        client.api.http = http;
+        let page_err = client
+            .refresh_messages("U00000000000000000000000000000002")
+            .unwrap_err();
+        assert!(crate::client::error::classify(&page_err).retry_read());
+        let op_err = client
+            .operation(&json!({"type":26,"message":encrypted}).into())
+            .unwrap_err();
+        assert!(crate::client::error::classify(&op_err).retry_read());
+        server.join().unwrap();
+        fs::remove_dir_all(root)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn malformed_message_rows_do_not_hide_valid_history_or_invent_reactions() -> Result<()> {
     let api = Api::without_crypto()?;
     let (mut client, root) = client(api);
@@ -553,5 +598,59 @@ fn reaction_requests_match_extension_set_and_cancel() -> Result<()> {
     client.react("123", Some(3), 41)?;
     client.react("123", None, 42)?;
     worker.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn online_profile_signs_out_when_server_has_newer_own_key() -> Result<()> {
+    use crate::client::error::{Failure, SignOutReason, classify};
+
+    for (local_id, outdated) in [(10u64, true), (11u64, false)] {
+        let api = Api::without_crypto()?;
+        let (mut client, root) = client(api);
+        client.api.state.e2ee_keys = vec![SessionKey {
+            id: local_id,
+            version: 1,
+            public_key: String::new(),
+            exported_key: String::new(),
+            rest: Default::default(),
+        }];
+        let (transport, server) = server_responses(vec![
+            (
+                "/api/talk/thrift/Talk/TalkService/getProfile",
+                Box::new(|args| {
+                    assert_eq!(args, json!([0]));
+                    (
+                        200,
+                        json!({"message":"OK","data":{"mid":"U00000000000000000000000000000001","displayName":"Fixture"}}),
+                    )
+                }),
+            ),
+            (
+                "/api/talk/thrift/Talk/TalkService/getE2EEPublicKeysEx",
+                Box::new(|args| {
+                    assert_eq!(args, json!([false, 0]));
+                    (
+                        200,
+                        json!({"message":"OK","data":[{"keyId":10,"version":1},{"keyId":11,"version":1}]}),
+                    )
+                }),
+            ),
+        ]);
+        client.api.http = transport;
+        // Stop before credential persistence; this fixture never accesses a keyring.
+        client.api.session_path = None;
+        let err = client.online_profile().unwrap_err();
+        if outdated {
+            assert_eq!(
+                classify(&err),
+                Failure::SignedOut(SignOutReason::E2eeKeysOutdated)
+            );
+        } else {
+            assert_eq!(err.to_string(), "session path");
+        }
+        server.join().unwrap();
+        std::fs::remove_dir_all(root)?;
+    }
     Ok(())
 }

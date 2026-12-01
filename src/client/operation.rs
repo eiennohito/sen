@@ -14,6 +14,7 @@ pub enum OperationType {
     NotifiedReadMessage,
     DestroyMessage,
     NotifiedDestroyMessage,
+    RegisterE2eePublicKey,
     UpdateChat,
     NotifiedUpdateChat,
     DeleteSelfFromChat,
@@ -36,6 +37,7 @@ impl From<i64> for OperationType {
             55 => Self::NotifiedReadMessage,
             64 => Self::DestroyMessage,
             65 => Self::NotifiedDestroyMessage,
+            72 => Self::RegisterE2eePublicKey,
             121 => Self::UpdateChat,
             122 => Self::NotifiedUpdateChat,
             127 => Self::DeleteSelfFromChat,
@@ -63,5 +65,18 @@ impl From<Value> for RawOperation {
             data,
             replay: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OperationType;
+
+    #[test]
+    fn maps_register_e2ee_public_key_operation() {
+        assert_eq!(
+            OperationType::from(72),
+            OperationType::RegisterE2eePublicKey
+        );
     }
 }

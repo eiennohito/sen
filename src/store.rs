@@ -11,8 +11,15 @@ use std::path::Path;
 use types::Result;
 pub use types::*;
 
-const SCHEMA_VERSION: i64 = 14;
-const MIGRATIONS: &[(i64, &str)] = &[(13, "ALTER TABLE chat DROP COLUMN unread_stale")];
+const SCHEMA_VERSION: i64 = 15;
+const MIGRATIONS: &[(i64, &str)] = &[
+    (13, "ALTER TABLE chat DROP COLUMN unread_stale"),
+    (
+        14,
+        "ALTER TABLE contact ADD COLUMN capable_buddy INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE contact ADD COLUMN contact_status INTEGER;",
+    ),
+];
 
 /// Sole-writer account store. Every mutation commits atomically before returning deltas.
 pub struct Store {

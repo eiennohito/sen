@@ -229,6 +229,7 @@ impl Client {
             )
             .into());
         }
+        e2ee::check_latest_own_key(&mut self.api)?;
         *self.api.stream_access.write().unwrap() = access(&self.api.state)?.to_owned();
         self.api.state.profile = serde_json::from_value(profile.clone())?;
         save_state(
@@ -593,12 +594,15 @@ impl Client {
         let encrypted = raw["chunks"].as_array().is_some_and(|c| !c.is_empty());
         let mut undecryptable = false;
         if encrypted {
-            match e2ee::decrypt_body(&mut self.api, &self.my_mid, raw) {
+            match e2ee::decrypt_body(&mut self.api, &self.my_mid, chat, raw) {
                 Ok(body) => merge_decrypted(&mut data, &body),
-                Err(error) if crate::client::error::transport_loss(&error) => {
-                    return Err(error);
+                Err(err) if crate::client::error::classify(&err.error).retry_read() => {
+                    return Err(err.error);
                 }
-                Err(_) => undecryptable = true,
+                Err(err) => {
+                    crate::reporting::log("decrypt", err.stage, err.error.as_ref());
+                    undecryptable = true;
+                }
             }
         }
         let meta = &data["contentMetadata"];
@@ -895,7 +899,10 @@ impl Client {
                     sender_key_id: sender_id,
                 }
             },
-        )?;
+            true,
+            version,
+        )
+        .map_err(|err| err.error)?;
         let h = self.api.rt.bytes(&serde_json::to_vec(payload)?);
         let encrypted = if version == 1 {
             bytes_method(&mut self.api.rt, Call::E2EEChannelEncryptV1, ch, &[h])?

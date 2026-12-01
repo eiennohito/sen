@@ -33,7 +33,7 @@ pub fn benchmark_history(
         let raw = json!({"to":to,"from":from,"contentType":0,"contentMetadata":{"e2eeVersion":"2"},"chunks":[
             STANDARD.encode(&ct[..16]), STANDARD.encode(&ct[ct.len()-16..]),
             STANDARD.encode(&ct[16..ct.len()-16]), STANDARD.encode(42u32.to_be_bytes()), STANDARD.encode(receiver.to_be_bytes())]});
-        match decrypt_body(&mut api, to, &raw) {
+        match decrypt_body(&mut api, to, to, &raw) {
             Ok(body) => ensure!(body["text"].is_string(), "missing fixture text"),
             Err(_) => {
                 failed += 1;

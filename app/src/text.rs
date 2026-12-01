@@ -140,5 +140,18 @@ pub fn sign_out_reason(reason: &sen::client::error::SignOutReason) -> String {
         IdentityChanged => {
             "The saved sign-in belongs to a different account. Sign in again.".into()
         }
+        E2eeKeysOutdated => "Your encryption keys changed on your phone. Sign in again.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e2ee_keys_outdated_sign_out_reason_is_explicit() {
+        let message = sign_out_reason(&sen::client::error::SignOutReason::E2eeKeysOutdated);
+        assert!(!message.is_empty());
+        assert!(message.contains("Sign in again"));
     }
 }

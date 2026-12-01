@@ -542,7 +542,7 @@ impl Store {
     }
 }
 
-const CONTACT_COLUMNS: &str = "mid,name,status,is_group,avatar,member_count,original_name,overridden_name,relation,account_type,favorite_time,status_metadata";
+const CONTACT_COLUMNS: &str = "mid,name,status,is_group,avatar,member_count,original_name,overridden_name,relation,account_type,favorite_time,status_metadata,capable_buddy,contact_status";
 fn decode_contact(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
     Ok(Friend {
         id: r.get(0)?,
@@ -568,7 +568,9 @@ fn decode_contact(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
             original_name: r.get(6)?,
             overridden_name: r.get(7)?,
             relation: r.get(8)?,
-            account_type: r.get(9)?,
+            contact_type: r.get(9)?,
+            capable_buddy: r.get(12)?,
+            contact_status: r.get(13)?,
             favorite_time: r.get(10)?,
             invited: false,
         },
@@ -577,11 +579,12 @@ fn decode_contact(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
 fn upsert_contact(tx: &Connection, row: &Friend) -> Result<()> {
     tx.execute(
         &format!(
-            "INSERT INTO contact({CONTACT_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+            "INSERT INTO contact({CONTACT_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(mid) DO UPDATE SET name=excluded.name,status=excluded.status,is_group=excluded.is_group,
             avatar=excluded.avatar,member_count=excluded.member_count,original_name=excluded.original_name,
             overridden_name=excluded.overridden_name,relation=excluded.relation,account_type=excluded.account_type,
-            favorite_time=excluded.favorite_time,status_metadata=excluded.status_metadata"
+            favorite_time=excluded.favorite_time,status_metadata=excluded.status_metadata,
+            capable_buddy=excluded.capable_buddy,contact_status=excluded.contact_status"
         ),
         params![
             row.id,
@@ -593,9 +596,11 @@ fn upsert_contact(tx: &Connection, row: &Friend) -> Result<()> {
             row.profile.original_name,
             row.profile.overridden_name,
             row.profile.relation,
-            row.profile.account_type,
+            row.profile.contact_type,
             row.profile.favorite_time,
-            serde_json::to_string(&row.profile.status_metadata)?
+            serde_json::to_string(&row.profile.status_metadata)?,
+            row.profile.capable_buddy,
+            row.profile.contact_status
         ],
     )?;
     Ok(())
@@ -671,10 +676,10 @@ impl Store {
         Ok(stmt
             .query_map([&chat.0], |r| {
                 let mut contact = decode_contact(r)?;
-                contact.profile.invited = r.get(13)?;
+                contact.profile.invited = r.get(15)?;
                 Ok(Member {
                     contact,
-                    is_self: r.get(12)?,
+                    is_self: r.get(14)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?)

@@ -229,18 +229,25 @@ fn merge_server_row(
     let mut row = server_row(conn, changes, &input.chat_id, id, ts, pending)?;
     let was_withdrawn = row.body.is_withdrawn();
     let first_content = row.body_rev.is_none();
-    if row.body_rev.is_none_or(|rev| input.rev > rev) {
+    let newer_rev = row.body_rev.is_none_or(|rev| input.rev > rev);
+    let upgrade_flex = matches!(row.body, Content::Unknown { content_type: 22 })
+        && matches!(input.body, Content::Flex { .. });
+    let heal_undecryptable =
+        matches!(row.body, Content::Undecryptable) && !matches!(input.body, Content::Undecryptable);
+    let replace_newer = newer_rev
+        && (first_content
+            || matches!(row.body, Content::Undecryptable)
+            || !matches!(input.body, Content::Undecryptable));
+    if replace_newer || upgrade_flex || heal_undecryptable {
         row.body = input.body.clone();
         row.mentioned = input.mentioned;
         row.reply = input.reply.clone();
         row.skip_badge = input.skip_badge;
         row.sender_id = input.sender_id.clone();
         row.outgoing = input.outgoing;
-        row.body_rev = Some(input.rev);
-    } else if matches!(row.body, Content::Unknown { content_type: 22 })
-        && matches!(input.body, Content::Flex { .. })
-    {
-        row.body = input.body.clone();
+        if replace_newer {
+            row.body_rev = Some(input.rev);
+        }
     }
     if row.reactions_rev < input.rev || (first_content && row.reactions_rev == 0) {
         row.reactions = input.reactions.clone();

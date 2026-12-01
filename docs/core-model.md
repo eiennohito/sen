@@ -89,7 +89,7 @@ The tables in `src/store/schema.sql` are:
 | `message` | Stable key, chat/server/local IDs, request sequence, sort cursor, sender, content/reply/reaction JSON, body and reaction revisions, delivery, local creation time and mention/badge flags. |
 | `segment` | Inclusive cursor ranges and whether a range reaches the start of history. |
 | `withdrawal` | Server IDs of unsent messages, including ones not fetched yet. |
-| `contact` | Identity, names, status and status metadata, avatar, group/member metadata, relation, account type and favorite time. |
+| `contact` | Identity, names, status and status metadata, avatar, group/member metadata, relation, contact type, official-account flag, contact status and favorite time. |
 | `member` | Chat/contact association with self and invited flags. Reads join the current contact identity. |
 | `draft` | Chat, text, cursor, selection anchor, update time and reply reference. |
 | `preferences` | One serialized `Prefs` value. |

@@ -27,7 +27,7 @@ impl Presenter {
                             contact.clone(),
                             m.is_self,
                             state.friends.iter().any(|f| f.id == contact.id && !f.group)
-                                || contact.profile.relation == Some(0),
+                                || contact.profile.is_friend_relation(),
                         ),
                         contact.avatar.iter().map(|a| a.key()).collect(),
                     ))
@@ -125,6 +125,7 @@ impl Presenter {
             g.set_profile_favourite(f.is_some_and(|f| f.profile.favorite_time.unwrap_or(0) > 0));
             g.set_profile_notice(
                 if !friend
+                    && !f.is_some_and(|c| c.profile.is_friend_relation())
                     && state
                         .notices
                         .get(id)
