@@ -439,15 +439,9 @@ mod service_tests {
             ));
         }
     }
-    #[test]
-    #[ignore = "requires a private dbus-run-session"]
-    fn synthetic_notification_service_contract() {
-        assert_eq!(
-            std::env::var("SEN_TEST_BUS").as_deref(),
-            Ok("1"),
-            "contract tests require SEN_TEST_BUS=1 on a private session bus"
-        );
-        let calls: Calls = Arc::default();
+    fn notification_server() -> (zbus::blocking::Connection, Calls, mpsc::Receiver<u32>) {
+        assert_eq!(std::env::var("SEN_TEST_BUS").as_deref(), Ok("1"));
+        let calls = Calls::default();
         let (closed, closes) = mpsc::channel();
         let server = zbus::blocking::connection::Builder::session()
             .unwrap()
@@ -455,7 +449,7 @@ mod service_tests {
                 "/org/freedesktop/Notifications",
                 Fake {
                     calls: calls.clone(),
-                    closed: closed.clone(),
+                    closed,
                 },
             )
             .unwrap()
@@ -463,6 +457,59 @@ mod service_tests {
             .unwrap()
             .build()
             .unwrap();
+        (server, calls, closes)
+    }
+
+    #[test]
+    #[ignore = "requires a private dbus-run-session"]
+    fn reading_selected_chat_withdraws_notification_only_after_last_unread() {
+        use crate::{ChatId, ChatInput, Delta, ShellState, notifications::Notifications};
+        use slint::ComponentHandle;
+
+        let (_server, calls, closes) = notification_server();
+        i_slint_backend_testing::init_no_event_loop();
+        let (ui, runtime, _worker) =
+            crate::tests::test_window(sen::backend::FakeBackend::canned(), |_, _, _| {});
+        runtime.update(|d| {
+            let chat = ChatId("alice".into());
+            d.state.selected = Some(chat.clone());
+            d.state.chat_order = vec![chat.clone()];
+            d.state.prefs.desktop.notifications = true;
+            d.notifications = Some(Notifications::start());
+            let mut row = crate::tests::chat_item(ChatInput {
+                id: chat.clone(),
+                server_unread: 2,
+                ..Default::default()
+            });
+            row.unread_count = 2;
+            d.state.chats.insert(chat.clone(), row.clone());
+            let message = sen::backend::FakeBackend::message("alice", 951, "hello", false);
+            d.apply_batch(&ui, [Delta::Notify(message)]);
+            let id = wait_calls(&calls, 1)[0].id;
+            let shell = ui.global::<ShellState>();
+            shell.set_window_active(true);
+            for remaining in [1, 0] {
+                row.unread_count = remaining;
+                let update = Delta::Chats {
+                    sub: d.state.chat_sub,
+                    upsert: vec![row.clone()],
+                    remove: vec![],
+                    order: vec![chat.clone()],
+                };
+                d.apply_batch(&ui, [update]);
+                assert_eq!(shell.get_unread_conversations(), remaining as i32);
+                if remaining > 0 {
+                    assert!(closes.recv_timeout(Duration::from_millis(100)).is_err());
+                }
+            }
+            assert_eq!(closes.recv_timeout(Duration::from_secs(2)).unwrap(), id);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a private dbus-run-session"]
+    fn synthetic_notification_service_contract() {
+        let (server, calls, closes) = notification_server();
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .interface("com.canonical.Unity.LauncherEntry")

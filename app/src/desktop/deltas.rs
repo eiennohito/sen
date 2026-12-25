@@ -114,6 +114,7 @@ impl Desktop {
             && upsert.iter().all(|item| {
                 self.state.chats.get(&item.chat.id).is_some_and(|old| {
                     old.chat == item.chat
+                        && old.unread_count == item.unread_count
                         && old.preview == item.preview
                         && old.activity_ms == item.activity_ms
                         && old.failed_count == item.failed_count
@@ -362,6 +363,18 @@ impl Desktop {
                 .set_session_cause("Some local data could not be deleted".into()),
             #[cfg(feature = "ui-debug")]
             Delta::InternalError(kind) => dev::automation::internal_error(ui, kind),
+            Delta::Chats { sub, upsert, .. } if *sub == self.state.chat_sub => {
+                if let Some(notifications) = &self.notifications {
+                    for item in upsert {
+                        let id = &item.chat.id;
+                        if item.unread_count == 0
+                            && self.state.chats.get(id).is_some_and(|old| old.unread_count > 0)
+                        {
+                            notifications.withdraw(&id.0);
+                        }
+                    }
+                }
+            }
             Delta::Notify(m) => {
                 if self.state.selected.as_ref() == Some(&m.chat_id) && !conversation.get_following()
                 {
