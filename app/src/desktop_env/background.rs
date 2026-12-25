@@ -20,13 +20,34 @@ impl Background {
     }
 
     pub fn show(&self, ui: &AppWindow) {
+        self.activate(ui, None);
+    }
+
+    fn activate(&self, ui: &AppWindow, token: Option<String>) {
+        use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
         // Slint recreates the Wayland window on show, before it knows the display scale.
         if !ui.window().is_visible()
             && let Some(size) = self.hidden_size
         {
             ui.window().set_size(size);
         }
-        let _ = ui.show();
+        ui.window().set_minimized(false);
+        if ui.show().is_err() {
+            return;
+        }
+        ui.window().with_winit_window(|window| {
+            use slint::winit_030::winit::platform::wayland::WindowExtWayland;
+            if window.xdg_toplevel().is_none() {
+                window.focus_window();
+            } else if !window.has_focus()
+                && token
+                    .and_then(|token| super::activation::activate(window, token))
+                    .is_none()
+            {
+                // Winit requests xdg activation itself when the host supplied no token.
+                window.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        });
     }
 
     pub fn set_unread(&self, unread: bool) {
@@ -79,7 +100,7 @@ impl Background {
                         self.available = v;
                         self.status(ui);
                     }
-                    desktop_env::tray::Event::Open => self.show(ui),
+                    desktop_env::tray::Event::Open(token) => self.activate(ui, token),
                     desktop_env::tray::Event::Mute => {
                         ui.global::<SettingsState>().set_notifications_paused(
                             !ui.global::<SettingsState>().get_notifications_paused(),
@@ -120,14 +141,17 @@ mod tests {
                 background.hide_to_tray(&ui);
                 // Simulate losing the native window's dimensions during recreation.
                 ui.window().set_size(slint::PhysicalSize::new(980, 720));
-                tx.send(desktop_env::tray::Event::Open).unwrap();
+                tx.send(desktop_env::tray::Event::Open(None)).unwrap();
                 background.drain(&ui);
                 assert!(ui.window().is_visible());
                 assert_eq!(ui.window().size(), size);
             }
             let resized = slint::PhysicalSize::new(1100, 740);
             ui.window().set_size(resized);
-            background.show(&ui);
+            ui.window().set_minimized(true);
+            tx.send(desktop_env::tray::Event::Open(None)).unwrap();
+            background.drain(&ui);
+            assert!(!ui.window().is_minimized());
             assert_eq!(ui.window().size(), resized);
             ui.hide().unwrap();
         })

@@ -4412,6 +4412,8 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "url",
+ "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 

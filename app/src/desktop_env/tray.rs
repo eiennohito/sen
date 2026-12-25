@@ -17,11 +17,12 @@ const MENU_ITEMS: [i32; 3] = [OPEN, MUTE, QUIT];
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Available(bool),
-    Open,
+    Open(Option<String>),
     Mute,
     Quit,
 }
 enum Command {
+    ActivationToken(String),
     Event(Event),
     NewIcon,
     Refresh,
@@ -70,11 +71,14 @@ impl Item {
     fn window_id(&self) -> u32 {
         0
     }
+    fn provide_xdg_activation_token(&self, token: String) {
+        let _ = self.commands.try_send(Command::ActivationToken(token));
+    }
     fn activate(&self, _x: i32, _y: i32) {
-        let _ = self.commands.try_send(Command::Event(Event::Open));
+        let _ = self.commands.try_send(Command::Event(Event::Open(None)));
     }
     fn secondary_activate(&self, _x: i32, _y: i32) {
-        let _ = self.commands.try_send(Command::Event(Event::Open));
+        let _ = self.commands.try_send(Command::Event(Event::Open(None)));
     }
     fn context_menu(&self, _x: i32, _y: i32) {}
     fn scroll(&self, _delta: i32, _orientation: &str) {}
@@ -121,7 +125,7 @@ impl Menu {
             return;
         }
         let action = match id {
-            OPEN => Event::Open,
+            OPEN => Event::Open(None),
             MUTE => Event::Mute,
             QUIT => Event::Quit,
             _ => return,
@@ -305,10 +309,16 @@ impl Tray {
                 };
                 let listeners = watch_host(&connection, host_events);
                 handler(Event::Available(register(&connection)));
+                let mut token = None;
                 let mut revision = 1u32;
                 while let Ok(command) = receiver.recv() {
                     match command {
-                        Command::Event(event) => handler(event),
+                        Command::ActivationToken(value) => token = Some(value),
+                        Command::Event(Event::Open(_)) => handler(Event::Open(token.take())),
+                        Command::Event(event) => {
+                            token = None;
+                            handler(event);
+                        }
                         Command::NewIcon => {
                             let _ = connection.emit_signal(
                                 None::<&str>,
@@ -454,10 +464,12 @@ mod tests {
                 assert_eq!(item.get_property::<String>("IconName").unwrap(), expected);
             }
         }
+        item.call::<_, _, ()>("ProvideXdgActivationToken", &("tray-token",))
+            .unwrap();
         item.call::<_, _, ()>("Activate", &(0i32, 0i32)).unwrap();
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(3)).unwrap(),
-            Event::Open
+            Event::Open(Some(token)) if token == "tray-token"
         ));
         let menu = zbus::blocking::Proxy::new(
             &server,
@@ -470,6 +482,12 @@ mod tests {
             .call("GetLayout", &(0i32, -1i32, Vec::<String>::new()))
             .unwrap();
         assert_eq!(layout.2.len(), 3);
+        menu.call::<_, _, ()>("Event", &(OPEN, "clicked", OwnedValue::from(0i32), 0u32))
+            .unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Event::Open(None)
+        ));
         menu.call::<_, _, ()>("Event", &(2i32, "clicked", OwnedValue::from(0i32), 0u32))
             .unwrap();
         assert!(matches!(
@@ -521,7 +539,7 @@ mod tests {
         item.call::<_, _, ()>("Activate", &(0i32, 0i32)).unwrap();
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(3)).unwrap(),
-            Event::Open
+            Event::Open(None)
         ));
         let stopped = std::time::Instant::now();
         drop(tray);

@@ -1,3 +1,4 @@
+mod activation;
 pub(crate) mod autostart;
 pub(crate) mod background;
 pub(crate) mod desktop_integration;
