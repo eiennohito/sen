@@ -360,10 +360,51 @@ fn add_segment(conn: &Connection, chat: &ChatId, range: Segment) -> Result<()> {
 impl Store {
     pub fn clear_history(&mut self, chat: &ChatId, before_ms: i64) -> Result<()> {
         self.mutate(|tx, changes| {
-            // Keep the boundary across refreshes, including pages already in flight.
-            tx.execute(
-                "UPDATE chat SET history_before=max(coalesce(history_before,0),?2) WHERE chat_id=?1",
+            if before_ms <= history_before(tx, chat)? {
+                // The caller resets the window anchor even for a narrower range.
+                changes.chats_changed.insert(chat.clone());
+                return Ok(());
+            }
+            // Freeze the deleted portion of the server count once. Future unread
+            // messages may be known only from metadata, before their pages arrive.
+            let (unread, previous, through, last_id, last_ms) = tx.query_row(
+                "SELECT server_unread,cleared_unread,cleared_through,last_message_id,last_activity
+                 FROM chat WHERE chat_id=?",
+                [&chat.0],
+                |r| Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, Option<ServerId>>(2)?,
+                    r.get::<_, Option<ServerId>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                )),
+            )?;
+            let (retained, deleted): (u32, u32) = tx.query_row(
+                "SELECT count(*) FILTER (WHERE sort_ts>=?2),count(*) FILTER (WHERE sort_ts<?2)
+                 FROM message WHERE chat_id=?1 AND outgoing=0 AND server_id IS NOT NULL AND skip_badge=0
+                 AND sort_id>coalesce((SELECT substr('00000000000000000000'||read_acked_server_id,-20)
+                                       FROM chat WHERE chat_id=?1),'')",
                 params![chat.0, before_ms],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let newest_deleted = tx.query_row(
+                "SELECT server_id FROM message WHERE chat_id=? AND server_id IS NOT NULL
+                 AND sort_ts<? ORDER BY sort_id DESC LIMIT 1",
+                params![chat.0, before_ms],
+                |r| r.get::<_, ServerId>(0),
+            ).optional()?;
+            let mut through = max(through, newest_deleted);
+            let remaining = unread.saturating_sub(retained);
+            let hidden = if last_ms.is_some_and(|ts| ts < before_ms) {
+                // The server head itself was cleared, including uncached rows.
+                through = max(through, last_id);
+                remaining
+            } else {
+                remaining.min(previous.saturating_add(deleted))
+            };
+            tx.execute(
+                "UPDATE chat SET history_before=?2,cleared_unread=?3,cleared_through=?4 WHERE chat_id=?1",
+                params![chat.0, before_ms, hidden, through],
             )?;
             let mut delete = tx.prepare(
                 "DELETE FROM message WHERE chat_id=?1 AND server_id IS NOT NULL
@@ -412,6 +453,9 @@ impl Store {
             }
             match &kind {
                 PageKind::Older { before } => cursors.push(before.clone()),
+                // A reply lookup entirely before the cutoff says nothing about
+                // continuity between the cutoff and the newest cached segment.
+                PageKind::Around { .. } if cursors.is_empty() => return Ok(()),
                 PageKind::Recent | PageKind::Around { .. } => {}
             }
             if cursors.is_empty() && reaches_start {

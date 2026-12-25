@@ -283,9 +283,7 @@ impl Store {
              (SELECT count(*) FROM message f WHERE f.chat_id=c.chat_id AND f.server_id IS NULL
               AND json_type(f.delivery,'$.Rejected') IS NOT NULL),
              max(coalesce(c.last_activity,0),coalesce(m.sort_ts,0)) AS activity,d.reply_json, {UNREAD_COLUMNS},
-             CASE WHEN c.history_before IS NOT NULL THEN
-                (SELECT count(*) FROM message WHERE chat_id=c.chat_id AND outgoing=0 AND server_id IS NOT NULL)
-             END
+             c.cleared_unread
              FROM chat c
              LEFT JOIN message m ON m.key=(SELECT key FROM message WHERE chat_id=c.chat_id
                  ORDER BY sort_ts DESC,sort_id DESC LIMIT 1)
@@ -303,8 +301,8 @@ impl Store {
                 ],
                 |r| {
                     let chat = decode_chat(r)?;
-                    let unread_count = unread(&decode_unread(r, &chat, 36)?)
-                        .min(r.get::<_, Option<u32>>(39)?.unwrap_or(u32::MAX));
+                    let unread_count =
+                        unread(&decode_unread(r, &chat, 36)?).saturating_sub(r.get(39)?);
                     Ok(ChatListItem {
                         unread_count,
                         chat,
@@ -360,6 +358,13 @@ impl Store {
                     member_count=excluded.member_count, muted=excluded.muted, left=excluded.left,
                     last_message_id=excluded.last_message_id, last_activity=excluded.last_activity,
                     server_unread=excluded.server_unread,
+                    cleared_unread=CASE
+                      WHEN excluded.last_activity<chat.history_before THEN excluded.server_unread
+                      WHEN ?12
+                        >= substr('00000000000000000000'||chat.cleared_through,-20) THEN 0
+                      ELSE min(chat.cleared_unread,excluded.server_unread) END,
+                    cleared_through=CASE WHEN excluded.last_activity<chat.history_before
+                      THEN coalesce(excluded.last_message_id,chat.cleared_through) ELSE chat.cleared_through END,
                     last_read_server_id=excluded.last_read_server_id",
                     params![
                         input.id.0,
@@ -373,6 +378,7 @@ impl Store {
                         last_time,
                         input.server_unread,
                         read,
+                        input.last_read_server_id.as_ref().map(server_sort),
                     ],
                 )?;
                 if let Some(marker) = &input.last_read_server_id {
@@ -402,7 +408,7 @@ impl Store {
                     let id = id?;
                     if !seen.contains(&id) {
                         tx.execute(
-                            "UPDATE chat SET removed=1, server_unread=0 WHERE chat_id=?",
+                            "UPDATE chat SET removed=1, server_unread=0, cleared_unread=0 WHERE chat_id=?",
                             [&id.0],
                         )?;
                         c.chats_changed.insert(id.clone());
@@ -446,6 +452,7 @@ impl Store {
                 max(record.last_message_id, newest).is_some_and(|newest| marker >= newest);
             tx.execute(
                 "UPDATE chat SET last_read_server_id=?1,
+                 cleared_unread=CASE WHEN ?2 THEN 0 ELSE cleared_unread END,
                  server_unread=CASE WHEN ?2 THEN 0 ELSE server_unread END WHERE chat_id=?3",
                 params![marker, reached_newest, chat.0],
             )?;
@@ -754,9 +761,21 @@ impl Store {
                 ],
                 |r| r.get(0),
             )?;
+            let (hidden, through): (u32, Option<ServerId>) = tx.query_row(
+                "SELECT cleared_unread,cleared_through FROM chat WHERE chat_id=?",
+                [&chat.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let mut unread = record.server_unread.saturating_sub(covered);
+            let remaining = if through.is_some_and(|id| marker >= id) {
+                unread = unread.saturating_sub(hidden);
+                0
+            } else {
+                hidden.min(unread)
+            };
             tx.execute(
-                "UPDATE chat SET read_acked_server_id=?,server_unread=? WHERE chat_id=?",
-                params![marker, record.server_unread.saturating_sub(covered), chat.0],
+                "UPDATE chat SET read_acked_server_id=?,server_unread=?,cleared_unread=? WHERE chat_id=?",
+                params![marker, unread, remaining, chat.0],
             )?;
             Ok(())
         })

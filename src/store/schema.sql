@@ -20,7 +20,9 @@ CREATE TABLE chat(
     removed INTEGER NOT NULL DEFAULT 0,
     read_acked_server_id TEXT,
     receipt_server_id TEXT,
-    history_before INTEGER
+    history_before INTEGER,
+    cleared_unread INTEGER NOT NULL DEFAULT 0,
+    cleared_through TEXT
 );
 
 CREATE TABLE message(

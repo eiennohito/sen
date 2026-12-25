@@ -96,7 +96,8 @@ fn cleared_history_stays_local_and_does_not_return_on_sync() {
         last_message_ms: Some(2),
         ..Default::default()
     };
-    s.upsert_chats(std::slice::from_ref(&metadata), false).unwrap();
+    s.upsert_chats(std::slice::from_ref(&metadata), false)
+        .unwrap();
     page(&mut s, &[1, 2], true);
     s.clear_history(&chat(), 3).unwrap();
     drop(s);
@@ -119,7 +120,105 @@ fn cleared_history_stays_local_and_does_not_return_on_sync() {
     page(&mut s, &[2, 3], false);
     assert_eq!(all(&s).len(), 1);
     assert!(s.contains_server(&id(3)).unwrap());
-    assert!(s.window(&chat(), Anchor::Latest, 10, 0).unwrap().reaches_start);
+    assert!(
+        s.window(&chat(), Anchor::Latest, 10, 0)
+            .unwrap()
+            .reaches_start
+    );
+}
+
+#[test]
+fn cleared_reply_lookup_does_not_close_an_unloaded_gap() {
+    let mut s = store();
+    page(&mut s, &[90, 91], false);
+    s.clear_history(&chat(), 50).unwrap();
+    s.apply_page(
+        &chat(),
+        PageKind::Around { id: id(5) },
+        &[input(4), input(5)],
+        false,
+    )
+    .unwrap();
+    let window = s.window(&chat(), Anchor::Latest, 10, 0).unwrap();
+    assert!(!window.reaches_start);
+    assert!(
+        !s.stored_page(
+            &chat(),
+            &PageKind::Older {
+                before: window.rows[0].sort.clone()
+            }
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn partial_reads_after_clear_count_only_retained_unreads() {
+    let mut s = store();
+    let mut metadata = ChatInput {
+        id: chat(),
+        server_unread: 4,
+        last_message_id: Some(id(4)),
+        last_message_ms: Some(4),
+        ..Default::default()
+    };
+    s.upsert_chats(std::slice::from_ref(&metadata), false)
+        .unwrap();
+    page(&mut s, &[1, 2, 3, 4], true);
+    s.clear_history(&chat(), 2).unwrap();
+    s.clear_history(&chat(), 3).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 2);
+    s.mark_read(&chat(), id(3)).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 1);
+    // A stale server snapshot must not treat the pending local read as acknowledged.
+    s.upsert_chats(std::slice::from_ref(&metadata), false)
+        .unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 1);
+    s.confirm_read(&chat(), &id(3)).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 1);
+    metadata.last_read_server_id = Some(id(3));
+    metadata.server_unread = 1;
+    s.upsert_chats(&[metadata], false).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 1);
+}
+
+#[test]
+fn clearing_history_preserves_unloaded_unreads_across_refresh_and_migration() {
+    let dir = TempDir::new();
+    let mut s = Store::open(&dir.0).unwrap();
+    let mut metadata = ChatInput {
+        id: chat(),
+        server_unread: 4,
+        last_message_id: Some(id(4)),
+        last_message_ms: Some(4),
+        ..Default::default()
+    };
+    s.upsert_chats(std::slice::from_ref(&metadata), false)
+        .unwrap();
+    page(&mut s, &[4], false);
+    s.clear_history(&chat(), 5).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 0);
+    s.conn
+        .execute_batch(
+            "ALTER TABLE chat DROP COLUMN cleared_unread;
+        ALTER TABLE chat DROP COLUMN cleared_through;
+        PRAGMA user_version=17;",
+        )
+        .unwrap();
+    drop(s);
+    let mut s = Store::open(&dir.0).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 0);
+    metadata.last_message_id = Some(id(9));
+    metadata.last_message_ms = Some(9);
+    metadata.server_unread = 9;
+    s.upsert_chats(std::slice::from_ref(&metadata), false)
+        .unwrap();
+    s.apply_live(&chat(), &input(9), false).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 5);
+    metadata.last_read_server_id = Some(id(4));
+    metadata.server_unread = 5;
+    s.upsert_chats(&[metadata], false).unwrap();
+    assert_eq!(s.chat_item(&chat()).unwrap().unwrap().unread_count, 5);
 }
 
 #[test]
@@ -984,16 +1083,12 @@ fn v13_migration_preserves_local_data() {
         s.link_sent(seq, id(seq.into()), seq.into()).unwrap();
     }
     pending(&mut s, 3);
-    s.upsert_chats(
-        &[ChatInput {
-            id: ChatId("other".into()),
-            title: "Other chat".into(),
-            server_unread: 7,
-            ..Default::default()
-        }],
-        false,
-    )
-    .unwrap();
+    s.conn
+        .execute(
+            "INSERT INTO chat(chat_id,title,server_unread) VALUES('other','Other chat',7)",
+            [],
+        )
+        .unwrap();
     for id in [chat(), ChatId("other".into())] {
         s.save_draft(
             &id,
@@ -1037,7 +1132,7 @@ fn v13_migration_preserves_local_data() {
                 let columns: Vec<String> = conn
                     .prepare(&format!(
                         "SELECT name FROM pragma_table_info('{table}')
-                     WHERE name NOT IN ('unread_stale','capable_buddy','contact_status','history_before') ORDER BY cid"
+                     WHERE name NOT IN ('unread_stale','capable_buddy','contact_status','history_before','cleared_unread','cleared_through') ORDER BY cid"
                     ))
                     .unwrap()
                     .query_map([], |r| r.get(0))
@@ -1319,7 +1414,11 @@ fn v15_migration_restores_hidden_chats_with_history_without_resurrecting_left_or
     .unwrap();
     s.conn.execute("UPDATE chat SET removed=1", []).unwrap();
     s.conn
-        .execute_batch("ALTER TABLE chat DROP COLUMN history_before")
+        .execute_batch(
+            "ALTER TABLE chat DROP COLUMN history_before;
+         ALTER TABLE chat DROP COLUMN cleared_unread;
+         ALTER TABLE chat DROP COLUMN cleared_through;",
+        )
         .unwrap();
     drop(s);
 

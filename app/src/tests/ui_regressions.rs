@@ -417,7 +417,10 @@ fn remove_local_history_requires_confirmation_for_the_selected_chat() {
         click("Clear chat history");
         click("All messages…");
         click("Delete messages");
-        assert_eq!(*removed.borrow(), vec![("alice".to_string(), HistoryPeriod::All)]);
+        assert_eq!(
+            *removed.borrow(),
+            vec![("alice".to_string(), HistoryPeriod::All)]
+        );
         assert!(!ui.global::<ShellState>().get_modal_open());
         ui.hide().unwrap();
     })

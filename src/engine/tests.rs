@@ -279,7 +279,10 @@ fn clear_history_replaces_deleted_window_anchor_and_keeps_future_messages() {
     app.settle();
     assert!(app.state.messages.is_empty());
     app.fake.set_page(chat.clone(), vec![next]);
-    app.send(Intent::Page { chat, kind: PageKind::Recent });
+    app.send(Intent::Page {
+        chat,
+        kind: PageKind::Recent,
+    });
     app.body_key("new arrival");
     assert_eq!(app.state.messages.len(), 1);
 }

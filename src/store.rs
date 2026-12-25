@@ -11,7 +11,7 @@ use std::path::Path;
 use types::Result;
 pub use types::*;
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 const MIGRATIONS: &[(i64, &str)] = &[
     (13, "ALTER TABLE chat DROP COLUMN unread_stale"),
     (
@@ -27,6 +27,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
              OR EXISTS (SELECT 1 FROM draft d WHERE d.chat_id=chat.chat_id AND d.text<>''));",
     ),
     (16, "ALTER TABLE chat ADD COLUMN history_before INTEGER"),
+    (
+        17,
+        "ALTER TABLE chat ADD COLUMN cleared_unread INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE chat ADD COLUMN cleared_through TEXT;
+         UPDATE chat SET cleared_unread=server_unread, cleared_through=last_message_id
+         WHERE last_activity<history_before;",
+    ),
 ];
 
 /// Sole-writer account store. Every mutation commits atomically before returning deltas.
@@ -248,7 +255,11 @@ pub(crate) fn server_sort(id: &ServerId) -> String {
 impl Store {
     /// Operation and checkpoint form one durable commit, including non-message ops.
     /// Returns whether a new message was stored, excluding filtered history.
-    pub fn apply_operation(&mut self, live: &LiveOperation, continuous: bool) -> types::Result<bool> {
+    pub fn apply_operation(
+        &mut self,
+        live: &LiveOperation,
+        continuous: bool,
+    ) -> types::Result<bool> {
         use Operation as Op;
         self.conn.execute_batch("SAVEPOINT live_operation")?;
         let result = (|| {
