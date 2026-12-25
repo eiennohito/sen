@@ -3,11 +3,32 @@ use crate::*;
 #[derive(Default)]
 pub struct Background {
     pub(crate) available: bool,
+    hidden_size: Option<slint::LogicalSize>,
     tray: Option<desktop_env::tray::Tray>,
     events: Option<std::sync::mpsc::Receiver<desktop_env::tray::Event>>,
     autostart_value: bool,
 }
 impl Background {
+    pub fn hide_to_tray(&mut self, ui: &AppWindow) {
+        let window = ui.window();
+        let size = window.size().to_logical(window.scale_factor());
+        if ui.hide().is_ok() {
+            self.hidden_size = Some(size);
+            // Hiding a focused window may skip the native focus-loss event.
+            ui.global::<ShellState>().set_window_active(false);
+        }
+    }
+
+    pub fn show(&self, ui: &AppWindow) {
+        // Slint recreates the Wayland window on show, before it knows the display scale.
+        if !ui.window().is_visible()
+            && let Some(size) = self.hidden_size
+        {
+            ui.window().set_size(size);
+        }
+        let _ = ui.show();
+    }
+
     pub fn set_unread(&self, unread: bool) {
         if let Some(tray) = &self.tray {
             tray.set_unread(unread);
@@ -58,9 +79,7 @@ impl Background {
                         self.available = v;
                         self.status(ui);
                     }
-                    desktop_env::tray::Event::Open => {
-                        let _ = ui.show();
-                    }
+                    desktop_env::tray::Event::Open => self.show(ui),
                     desktop_env::tray::Event::Mute => {
                         ui.global::<SettingsState>().set_notifications_paused(
                             !ui.global::<SettingsState>().get_notifications_paused(),
@@ -81,6 +100,41 @@ impl Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tray_open_restores_the_last_hidden_size_only_when_hidden() {
+        std::thread::spawn(|| {
+            i_slint_backend_testing::init_no_event_loop();
+            let ui = window::create_app_window().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut background = Background {
+                available: true,
+                events: Some(rx),
+                ..Default::default()
+            };
+            ui.show().unwrap();
+            for size in [
+                slint::PhysicalSize::new(1250, 810),
+                slint::PhysicalSize::new(900, 660),
+            ] {
+                ui.window().set_size(size);
+                background.hide_to_tray(&ui);
+                // Simulate losing the native window's dimensions during recreation.
+                ui.window().set_size(slint::PhysicalSize::new(980, 720));
+                tx.send(desktop_env::tray::Event::Open).unwrap();
+                background.drain(&ui);
+                assert!(ui.window().is_visible());
+                assert_eq!(ui.window().size(), size);
+            }
+            let resized = slint::PhysicalSize::new(1100, 740);
+            ui.window().set_size(resized);
+            background.show(&ui);
+            assert_eq!(ui.window().size(), resized);
+            ui.hide().unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn closing_to_tray_clears_active_state_without_focus_event() {
         std::thread::spawn(|| {

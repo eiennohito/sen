@@ -115,12 +115,12 @@ pub(crate) fn start(
         if let Some(ui) = current() {
             if let Some(events) = &activations {
                 for e in events.try_iter() {
-                    let _ = ui.show();
-                    if let desktop_env::desktop_integration::Activation::OpenChat(chat) = e {
-                        d.update(|d| {
+                    d.update(|d| {
+                        d.background.show(&ui);
+                        if let desktop_env::desktop_integration::Activation::OpenChat(chat) = e {
                             d.open_conversation(&ui, ChatId(chat));
-                        });
-                    }
+                        }
+                    });
                 }
             }
             d.update(|d| d.apply_batch(&ui, deltas()));

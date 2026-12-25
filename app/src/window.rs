@@ -129,10 +129,7 @@ pub(crate) fn install_events(ui: &AppWindow, runtime: Runtime, native_events: bo
             && ui.global::<SettingsState>().get_background_mode()
             && runtime.update(|d| d.background.available)
         {
-            // Hiding a focused window may skip the native focus-loss event.
-            if ui.hide().is_ok() {
-                ui.global::<ShellState>().set_window_active(false);
-            }
+            runtime.update(|d| d.background.hide_to_tray(&ui));
             slint::CloseRequestResponse::KeepWindowShown
         } else {
             let _ = slint::quit_event_loop();

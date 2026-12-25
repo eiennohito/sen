@@ -101,7 +101,7 @@ pub(crate) fn handle(event: notifications::worker::Event, ui: &AppWindow, deskto
             }
         }
         notifications::worker::Event::OpenChat { chat } => {
-            let _ = ui.show();
+            desktop.background.show(ui);
             desktop.open_conversation(ui, ChatId(chat));
         }
         notifications::worker::Event::MarkRead { chat, message } => {
