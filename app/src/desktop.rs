@@ -75,9 +75,10 @@ impl Desktop {
             conversation.set_scroll_ratio(0.0);
         }
         self.refresh_photo_navigation(ui);
+        let unread = ui.global::<ShellState>().get_unread_conversations();
+        self.background.set_unread(unread > 0);
         if let Some(notifications) = &self.notifications {
-            notifications
-                .set_unread_count(ui.global::<ShellState>().get_unread_conversations() as u64);
+            notifications.set_unread_count(unread as u64);
         }
 
         self.presenter

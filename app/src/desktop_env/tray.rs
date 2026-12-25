@@ -23,12 +23,14 @@ pub(crate) enum Event {
 }
 enum Command {
     Event(Event),
+    NewIcon,
     Refresh,
     Stop,
     HostChanged,
 }
 struct Item {
     commands: SyncSender<Command>,
+    unread: Arc<AtomicBool>,
 }
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl Item {
@@ -48,9 +50,13 @@ impl Item {
     fn status(&self) -> &str {
         "Active"
     }
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn icon_name(&self) -> &str {
-        crate::desktop_env::desktop_integration::APP_ID
+        if self.unread.load(Ordering::Relaxed) {
+            "org.senclient.Sen-unread"
+        } else {
+            crate::desktop_env::desktop_integration::APP_ID
+        }
     }
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
@@ -257,12 +263,15 @@ fn watch_host(
 }
 pub(crate) struct Tray {
     commands: SyncSender<Command>,
+    unread: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 impl Tray {
     pub(crate) fn start(handler: impl Fn(Event) + Send + 'static) -> Self {
         let (commands, receiver) = mpsc::sync_channel(32);
+        let unread = Arc::new(AtomicBool::new(false));
+        let icon_unread = unread.clone();
         let muted = Arc::new(AtomicBool::new(false));
         let mute = muted.clone();
         let methods = commands.clone();
@@ -277,6 +286,7 @@ impl Tray {
                             "/StatusNotifierItem",
                             Item {
                                 commands: methods.clone(),
+                                unread: icon_unread,
                             },
                         )?
                         .serve_at(
@@ -299,6 +309,15 @@ impl Tray {
                 while let Ok(command) = receiver.recv() {
                     match command {
                         Command::Event(event) => handler(event),
+                        Command::NewIcon => {
+                            let _ = connection.emit_signal(
+                                None::<&str>,
+                                "/StatusNotifierItem",
+                                "org.kde.StatusNotifierItem",
+                                "NewIcon",
+                                &(),
+                            );
+                        }
                         Command::Refresh => {
                             revision = revision.wrapping_add(1);
                             let _ = connection.emit_signal(
@@ -323,8 +342,14 @@ impl Tray {
             .expect("tray thread could not start");
         Self {
             commands,
+            unread,
             muted,
             worker: Some(worker),
+        }
+    }
+    pub(crate) fn set_unread(&self, unread: bool) {
+        if self.unread.swap(unread, Ordering::Relaxed) != unread {
+            let _ = self.commands.try_send(Command::NewIcon);
         }
     }
     pub(crate) fn set_muted(&self, muted: bool) {
@@ -404,17 +429,31 @@ mod tests {
         );
         let (service, path) = registered.lock().unwrap()[0].clone();
         assert_eq!(path, "/StatusNotifierItem");
-        let item = zbus::blocking::Proxy::new(
-            &server,
-            service.as_str(),
-            path.as_str(),
-            "org.kde.StatusNotifierItem",
-        )
-        .unwrap();
+        let item: zbus::blocking::Proxy = zbus::blocking::proxy::Builder::new(&server)
+            .destination(service.as_str())
+            .unwrap()
+            .path(path.as_str())
+            .unwrap()
+            .interface("org.kde.StatusNotifierItem")
+            .unwrap()
+            .uncached_properties(&["IconName"])
+            .build()
+            .unwrap();
         assert_eq!(
             item.get_property::<String>("Id").unwrap(),
             crate::desktop_env::desktop_integration::APP_ID
         );
+        {
+            let mut changes = item.receive_signal("NewIcon").unwrap();
+            let app_id = crate::desktop_env::desktop_integration::APP_ID;
+            assert_eq!(item.get_property::<String>("IconName").unwrap(), app_id);
+            let unread_icon = format!("{app_id}-unread");
+            for (unread, expected) in [(true, unread_icon.as_str()), (false, app_id)] {
+                tray.set_unread(unread);
+                changes.next().unwrap();
+                assert_eq!(item.get_property::<String>("IconName").unwrap(), expected);
+            }
+        }
         item.call::<_, _, ()>("Activate", &(0i32, 0i32)).unwrap();
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(3)).unwrap(),

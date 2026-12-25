@@ -48,6 +48,9 @@ else:
     for source in font_files:
         shutil.copyfile(source, font_dir / source.name)
 shutil.copyfile(ROOT / "app/assets/icon.svg", icon)
+unread_icon = icon.with_name(f"{APP_ID}-unread.svg")
+dot = '<circle cx="102" cy="26" r="21" fill="#ef233c" stroke="white" stroke-width="6"/>'
+unread_icon.write_text(icon.read_text().replace("</svg>", f"  {dot}\n</svg>"))
 # Icon loaders watch the theme root, not individual application directories.
 # Updating an existing icon otherwise leaves Plasma's cached misses intact.
 os.utime(icon.parents[2], None)
@@ -87,6 +90,7 @@ launcher.chmod(0o644)
 print(f"Installed app: {destination}")
 print(f"Installed launcher: {launcher}")
 print(f"Installed icon: {icon}")
+print(f"Installed unread icon: {unread_icon}")
 print(f"Installed D-Bus service: {service}")
 
 # Staging must not change the current desktop session's caches.

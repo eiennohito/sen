@@ -8,6 +8,12 @@ pub struct Background {
     autostart_value: bool,
 }
 impl Background {
+    pub fn set_unread(&self, unread: bool) {
+        if let Some(tray) = &self.tray {
+            tray.set_unread(unread);
+        }
+    }
+
     pub fn preferences(&mut self, ui: &AppWindow, prefs: &DesktopPrefs) {
         if prefs.background && self.tray.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -75,6 +81,27 @@ impl Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_to_tray_clears_active_state_without_focus_event() {
+        std::thread::spawn(|| {
+            i_slint_backend_testing::init_no_event_loop();
+            let (ui, runtime, _worker) =
+                crate::tests::test_window(sen::backend::FakeBackend::canned(), |d, _, ui| {
+                    d.background.available = true;
+                    ui.global::<SettingsState>().set_background_mode(true);
+                });
+            window::install_events(&ui, runtime, false);
+            ui.show().unwrap();
+            ui.global::<ShellState>().set_window_active(true);
+            ui.window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            assert!(!ui.window().is_visible());
+            assert!(!ui.global::<ShellState>().get_window_active());
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn background_notice_tracks_tray_host_events() {
         std::thread::spawn(|| {
