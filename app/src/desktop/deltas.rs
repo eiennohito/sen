@@ -368,7 +368,11 @@ impl Desktop {
                     for item in upsert {
                         let id = &item.chat.id;
                         if item.unread_count == 0
-                            && self.state.chats.get(id).is_some_and(|old| old.unread_count > 0)
+                            && self
+                                .state
+                                .chats
+                                .get(id)
+                                .is_some_and(|old| old.unread_count > 0)
                         {
                             notifications.withdraw(&id.0);
                         }

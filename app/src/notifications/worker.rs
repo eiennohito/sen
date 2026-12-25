@@ -319,6 +319,9 @@ mod service_tests {
         suppressed: bool,
         actions: Vec<String>,
     }
+    // These tests share both the service name and the launcher badge signal.
+    static NOTIFICATION_BUS: Mutex<()> = Mutex::new(());
+
     type Calls = Arc<(Mutex<Vec<Recorded>>, Condvar)>;
     struct Fake {
         calls: Calls,
@@ -412,6 +415,7 @@ mod service_tests {
     #[test]
     #[ignore = "requires a private dbus-run-session"]
     fn unavailable_service_reports_each_probe_and_test_outcome() {
+        let _bus = NOTIFICATION_BUS.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(std::env::var("SEN_TEST_BUS").as_deref(), Ok("1"));
         let attention = Attention::start();
         let (sender, events) = mpsc::channel();
@@ -463,6 +467,7 @@ mod service_tests {
     #[test]
     #[ignore = "requires a private dbus-run-session"]
     fn reading_selected_chat_withdraws_notification_only_after_last_unread() {
+        let _bus = NOTIFICATION_BUS.lock().unwrap_or_else(|e| e.into_inner());
         use crate::{ChatId, ChatInput, Delta, ShellState, notifications::Notifications};
         use slint::ComponentHandle;
 
@@ -509,6 +514,7 @@ mod service_tests {
     #[test]
     #[ignore = "requires a private dbus-run-session"]
     fn synthetic_notification_service_contract() {
+        let _bus = NOTIFICATION_BUS.lock().unwrap_or_else(|e| e.into_inner());
         let (server, calls, closes) = notification_server();
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)

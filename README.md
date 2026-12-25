@@ -138,10 +138,10 @@ cargo clippy -p sen-desktop --all-targets --features ui-debug -- -D warnings
 cargo test --workspace
 ```
 
-Desktop service tests are ignored by default. Run them only on a private bus:
+Desktop service tests are ignored by default. Run them on a private bus with desktop service activation disabled:
 
 ```sh
-dbus-run-session -- env SEN_TEST_BUS=1 cargo test -p sen-desktop -- --ignored
+dbus-run-session --config-file tools/test-session.conf -- env SEN_TEST_BUS=1 cargo test -p sen-desktop -- --ignored
 ```
 
 The UI checker drives a headless `ui-debug` build:
