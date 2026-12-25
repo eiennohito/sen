@@ -8,6 +8,9 @@ import { Pane } from "scrollpane.slint";
 export component DraftEditor inherits Rectangle {
     property <length> editor-y;
     public function paste-text() { input.paste(); }
+    function paste() {
+        if !ShellState.modal-open && !AttachmentState.paste-attachment() { input.paste(); }
+    }
     in property <string> placeholder: "Message";
     in property <bool> read-only; in property <bool> enabled: true;
     out property <length> text-height: input.preferred-height;
@@ -36,36 +39,54 @@ export component DraftEditor inherits Rectangle {
     }
     editor-pane := Pane {
         x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px;
+        full-height: input.height;
         offset <=> root.editor-y;
         changed extent => { self.jump(root.editor-y); }
-        input := TextInput {
-            x: 0px; y: 0px; width: editor-pane.visible-width;
-            height: max(self.preferred-height, root.height - 16px);
-            text <=> ComposerState.draft;
-            enabled: root.enabled; read-only: root.read-only;
-            accessible-label: "Message draft"; accessible-placeholder-text: root.placeholder;
-            accessible-description: "Message draft";
-            single-line: false; wrap: word-wrap;
-            font-size: Tokens.base; color: Tokens.foreground;
-            selection-background-color: Tokens.selection; selection-foreground-color: Tokens.selection-foreground;
-            page-height: root.height - 16px;
-            edited => { ComposerState.draft-edited(); }
-            cursor-position-changed(pos) => {
-                if root.height > Tokens.base + 8px {
-                    if pos.y + root.editor-y < 0px { editor-pane.jump(-pos.y); }
-                    else if pos.y + root.editor-y > root.height - Tokens.base - 8px {
-                        editor-pane.jump(root.height - Tokens.base - 8px - pos.y);
+        ContextMenuArea {
+            width: editor-pane.visible-width; height: input.height;
+            Menu {
+                MenuItem { title: "Cut"; enabled: root.enabled && !root.read-only; activated => { root.focus-editor(); input.cut(); } }
+                MenuItem { title: "Copy"; enabled: root.enabled; activated => { root.focus-editor(); input.copy(); } }
+                MenuItem { title: "Paste"; enabled: root.enabled && !root.read-only; activated => { root.focus-editor(); root.paste(); } }
+                MenuItem { title: "Select All"; enabled: root.enabled; activated => { input.focus(); input.select-all(); } }
+            }
+            input := TextInput {
+                x: 0px; y: 0px; width: editor-pane.visible-width;
+                height: max(self.preferred-height, root.height - 16px);
+                text <=> ComposerState.draft;
+                enabled: root.enabled; read-only: root.read-only;
+                accessible-label: "Message draft"; accessible-placeholder-text: root.placeholder;
+                accessible-description: "Message draft";
+                single-line: false; wrap: word-wrap;
+                font-size: Tokens.base; color: Tokens.foreground;
+                selection-background-color: Tokens.message-selection; selection-foreground-color: Tokens.message-selection-foreground;
+                page-height: root.height - 16px;
+                edited => { ComposerState.draft-edited(); }
+                cursor-position-changed(pos) => {
+                    if editor-pane.height > 0px {
+                        if pos.y + root.editor-y < 0px { editor-pane.jump(-pos.y); }
+                        else if pos.y + root.editor-y > editor-pane.height - Tokens.base * 1.4 {
+                            editor-pane.jump(editor-pane.height - Tokens.base * 1.4 - pos.y);
+                        }
                     }
                 }
-            }
-            key-pressed(event) => {
-                if ShellState.ime-active { return reject; }
-                if event.modifiers.control && (event.text == "v" || event.text == "V") && !ShellState.modal-open && AttachmentState.paste-attachment() { return accept; }
-                if event.text == Key.Return && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift && (event.modifiers.control || SettingsState.enter-sends) {
-                    if !ShellState.modal-open && ComposerState.composer-mode == ComposerMode.ready && !event.repeat { ComposerState.send(); }
-                    return accept;
+                key-pressed(event) => {
+                    if ShellState.ime-active { return reject; }
+                    if event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                        // Winit reports logical letters on a Cyrillic keyboard layout.
+                        if event.text == "ф" || event.text == "Ф" { input.select-all(); return accept; }
+                        if event.text == "с" || event.text == "С" { input.copy(); return accept; }
+                        if !root.read-only {
+                            if event.text == "ч" || event.text == "Ч" { input.cut(); return accept; }
+                            if event.text == "v" || event.text == "V" || event.text == "м" || event.text == "М" { root.paste(); return accept; }
+                        }
+                    }
+                    if event.text == Key.Return && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift && (event.modifiers.control || SettingsState.enter-sends) {
+                        if !ShellState.modal-open && ComposerState.composer-mode == ComposerMode.ready && !event.repeat { ComposerState.send(); }
+                        return accept;
+                    }
+                    reject
                 }
-                reject
             }
         }
     }

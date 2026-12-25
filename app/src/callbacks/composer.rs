@@ -57,6 +57,9 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
     });
     global_callback!(ui, actions, G, on_draft_edited, |ui, d| {
         d.capture_draft(&ui);
+        // Keep the displayed value current even between full renders. Otherwise
+        // returning to the last rendered text looks like a stale chat switch.
+        d.shown_composer.clone_from(&d.state.composer);
         d.presenter.present_draft(&ui, &d.state);
     });
     global_callback!(ui, actions, G, on_send, |ui, d| {

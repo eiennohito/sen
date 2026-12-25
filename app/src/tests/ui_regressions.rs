@@ -1669,3 +1669,75 @@ fn virtual_scrollbar_has_no_bottom_ghost_flickers() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn draft_scroll_and_clipboard() {
+    std::thread::spawn(|| {
+        use slint::platform::Key;
+        i_slint_backend_testing::init_no_event_loop();
+        let (ui, _runtime, _worker) =
+            test_window(sen::backend::FakeBackend::canned(), |d, _, ui| {
+                d.state.select(ChatId("chat".into()));
+                d.render(ui);
+            });
+        ui.global::<ShellState>().set_show_conversation(true);
+        ui.global::<AttachmentState>().on_paste_attachment(|| false);
+        ui.window().set_size(slint::LogicalSize::new(980., 720.));
+        ui.show().unwrap();
+        ui.invoke_focus_composer();
+        let composer = ui.global::<ComposerState>();
+        for (text, select, copy, cut, paste) in [
+            ("абсде", "a", "c", "x", "v"),
+            ("абсUде", "a", "c", "x", "v"),
+            ("абсде", "ф", "с", "ч", "м"),
+        ] {
+            press(&ui, text);
+            let ctrl = |key: &str| chord(&ui, Key::Control, key.into());
+            ctrl(select);
+            ctrl(cut);
+            assert_eq!(composer.get_draft(), "");
+            ctrl(paste);
+            assert_eq!(composer.get_draft(), text);
+            ctrl(select);
+            ctrl(copy);
+            press(&ui, "replacement");
+            ctrl(select);
+            ctrl(paste);
+            assert_eq!(composer.get_draft(), text);
+            ctrl(select);
+        }
+        use slint::platform::PointerEventButton;
+        let input = element(&ui, "Message draft");
+        slint::platform::update_timers_and_animations();
+        let menu = |label: &str| {
+            input.mock_single_click(PointerEventButton::Right);
+            slint::platform::update_timers_and_animations();
+            element(&ui, label).mock_single_click(PointerEventButton::Left);
+            slint::platform::update_timers_and_animations();
+        };
+        menu("Cut");
+        assert_eq!(composer.get_draft(), "");
+        menu("Paste");
+        assert_eq!(composer.get_draft(), "абсде");
+        menu("Select All");
+        let top = input.absolute_position();
+        let bottom = top.y + input.size().height;
+        press(&ui, "line\n".repeat(18));
+        slint::platform::update_timers_and_animations();
+        let tail = input.absolute_position();
+        assert!(tail.y + input.size().height <= bottom + 1.);
+        let scroll = |delta_y| {
+            ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(top.x + 10., top.y + 5.),
+                delta_x: 0.,
+                delta_y,
+            })
+        };
+        scroll(80.);
+        assert!(input.absolute_position().y > tail.y);
+        scroll(-800.);
+        assert_eq!(input.absolute_position(), tail);
+    })
+    .join()
+    .unwrap();
+}
