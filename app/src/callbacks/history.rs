@@ -2,6 +2,29 @@ use crate::ConversationState as G;
 use crate::*;
 
 pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
+    global_callback!(ui, actions, G, on_clear_history, |ui, d, id, period| {
+        let chat = ChatId(id.to_string());
+        if d.state.selected.as_ref() != Some(&chat) || !d.state.chats.contains_key(&chat) {
+            return;
+        }
+        let now = chrono::Utc::now();
+        let before_ms = match period {
+            HistoryPeriod::OneWeek => (now - chrono::Duration::weeks(1)).timestamp_millis(),
+            HistoryPeriod::ThreeMonths => (now - chrono::Months::new(3)).timestamp_millis(),
+            HistoryPeriod::SixMonths => (now - chrono::Months::new(6)).timestamp_millis(),
+            HistoryPeriod::OneYear => (now - chrono::Months::new(12)).timestamp_millis(),
+            HistoryPeriod::TwoYears => (now - chrono::Months::new(24)).timestamp_millis(),
+            HistoryPeriod::All => now.timestamp_millis() + 1,
+        };
+        d.history.reset_for_chat();
+        d.state.window_anchor = Anchor::Latest;
+        d.state.unread_divider = None;
+        let g = ui.global::<G>();
+        g.set_return_visible(false);
+        g.set_highlight_message("".into());
+        g.set_history_selection("".into());
+        d.sender.send(Intent::ClearHistory { chat, before_ms });
+    });
     global_callback!(ui, actions, G, on_react, |ui, d, id, kind| {
         let g = ui.global::<G>();
         if let Some(key) = super::message_key(&id) {

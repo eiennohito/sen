@@ -1,4 +1,4 @@
-import { ComposerMode, RecoveryKind, Section, ComposerState, ContentState, ConversationState, DetailState, SettingsState, ShellState } from "globals.slint";
+import { ComposerMode, HistoryPeriod, RecoveryKind, Section, ComposerState, ContentState, ConversationState, DetailState, SettingsState, ShellState } from "globals.slint";
 import { Pressable, FocusRing, Button } from "button.slint";
 import { FocusOpener, ReadingViewport } from "types.slint";
 import { EmptyState } from "empty-state.slint";
@@ -112,7 +112,18 @@ export component Conversation inherits FocusScope {
                 }
                 more-menu := ContextMenuArea {
                     enabled: false;
-                    Menu { MenuItem { title: ConversationState.chat-group ? "Group info" : "Profile"; activated => { DetailState.open-profile(ConversationState.chat-id); } } }
+                    Menu {
+                        MenuItem { title: ConversationState.chat-group ? "Group info" : "Profile"; activated => { DetailState.open-profile(ConversationState.chat-id); } }
+                        Menu {
+                            title: "Clear chat history";
+                            MenuItem { title: "Messages older than 2 years…"; activated => { ConversationState.request-clear(HistoryPeriod.two-years, "messages older than 2 years"); } }
+                            MenuItem { title: "Messages older than 1 year…"; activated => { ConversationState.request-clear(HistoryPeriod.one-year, "messages older than 1 year"); } }
+                            MenuItem { title: "Messages older than 6 months…"; activated => { ConversationState.request-clear(HistoryPeriod.six-months, "messages older than 6 months"); } }
+                            MenuItem { title: "Messages older than 3 months…"; activated => { ConversationState.request-clear(HistoryPeriod.three-months, "messages older than 3 months"); } }
+                            MenuItem { title: "Messages older than 1 week…"; activated => { ConversationState.request-clear(HistoryPeriod.one-week, "messages older than 1 week"); } }
+                            MenuItem { title: "All messages…"; activated => { ConversationState.request-clear(HistoryPeriod.all, "all messages"); } }
+                        }
+                    }
                 }
             }
             if ConversationState.conversation-error != "": Text { text: ConversationState.conversation-error; color: Tokens.danger; font-size: Tokens.small; wrap: word-wrap; }

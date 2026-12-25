@@ -262,6 +262,29 @@ fn refresh_503_backoff_does_not_hold_a_send() {
 }
 
 #[test]
+fn clear_history_replaces_deleted_window_anchor_and_keeps_future_messages() {
+    let mut app = App::new();
+    let chat = ChatId("alice".into());
+    let key = app.state.rows()[0].key;
+    let window = app.state.subscribe_window(Anchor::Key(key), 80, 80);
+    app.send(window);
+    app.settle();
+    let next = FakeBackend::message("alice", 99999, "new arrival", false);
+    app.send(Intent::ClearHistory {
+        chat: chat.clone(),
+        before_ms: next.created_ms,
+    });
+    app.until(|state| state.messages.is_empty() && state.chats[&chat].preview.is_none());
+    app.select("alice");
+    app.settle();
+    assert!(app.state.messages.is_empty());
+    app.fake.set_page(chat.clone(), vec![next]);
+    app.send(Intent::Page { chat, kind: PageKind::Recent });
+    app.body_key("new arrival");
+    assert_eq!(app.state.messages.len(), 1);
+}
+
+#[test]
 fn live_withdrawals_update_both_loaded_messages() {
     let mut app = App::new();
     let chat = ChatId("alice".into());

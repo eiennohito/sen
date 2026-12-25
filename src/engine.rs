@@ -178,6 +178,10 @@ pub enum Intent {
         draft: Draft,
     },
     Prefs(Prefs),
+    ClearHistory {
+        chat: ChatId,
+        before_ms: i64,
+    },
     MarkRead {
         chat: ChatId,
         id: ServerId,
@@ -217,6 +221,7 @@ impl Intent {
             Self::Copy(_) => "copy",
             Self::Draft { .. } => "draft",
             Self::Prefs(_) => "prefs",
+            Self::ClearHistory { .. } => "clear-history",
             Self::MarkRead { .. } => "mark-read",
             Self::Stop => "stop",
         }
@@ -241,6 +246,7 @@ fn account_allows(intent: &Intent, ready: bool, known: bool) -> bool {
         | Intent::Media { .. }
         | Intent::Draft { .. }
         | Intent::Copy(_)
+        | Intent::ClearHistory { .. }
         | Intent::Discard(_)
         | Intent::MoreChats
         | Intent::Stop => true,
@@ -2162,6 +2168,16 @@ impl Engine {
                 self.store.set_prefs(&prefs)?;
                 self.emit(Delta::Prefs(prefs));
             }
+            Intent::ClearHistory { chat, before_ms } => {
+                self.store.clear_history(&chat, before_ms)?;
+                if let Some(w) = &mut self.window
+                    && w.chat == chat
+                {
+                    // The old scroll anchor may have been deleted.
+                    w.anchor = Anchor::Latest;
+                }
+                self.publish()?;
+            }
             Intent::MarkRead { chat, id } => {
                 self.store.mark_read(&chat, id.clone())?;
                 self.inbox.refresh(Refresh::Read(chat));
@@ -2861,14 +2877,11 @@ impl Engine {
                         }
                         Op::Checkpoint => {}
                     }
-                    let fresh = if let Op::Message(m) = &op.op {
-                        if self.store.chat(&m.chat_id)?.is_none() {
-                            self.inbox.refresh(Refresh::Details(m.chat_id.clone()));
-                        }
-                        !self.store.contains_server(&m.server_id)?
-                    } else {
-                        false
-                    };
+                    if let Op::Message(m) = &op.op
+                        && self.store.chat(&m.chat_id)?.is_none()
+                    {
+                        self.inbox.refresh(Refresh::Details(m.chat_id.clone()));
+                    }
                     if let Op::Recent(chat) = &op.op {
                         self.inbox.refresh(Refresh::Recent(chat.clone()));
                     }
@@ -2895,7 +2908,7 @@ impl Engine {
                     } else {
                         None
                     };
-                    self.store.apply_operation(&op, self.continuous)?;
+                    let fresh = self.store.apply_operation(&op, self.continuous)?;
                     if let Some(item) = clipboard {
                         item.delete_clipboard_in(self.account_root.as_deref());
                     }

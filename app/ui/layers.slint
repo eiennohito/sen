@@ -103,6 +103,26 @@ export component Layers inherits Rectangle {
             }
         }
     }
+    clear-history := Dialog {
+        visible: ConversationState.clear-chat != "";
+        changed visible => { if self.visible { clear-cancel.focus(); } }
+        dismissed => { ConversationState.clear-chat = ""; ShellState.focus-composer(); }
+        VerticalLayout {
+            padding: 24px; spacing: 16px;
+            Text { text: "Clear chat history?"; font-size: Tokens.heading; font-weight: 700; }
+            Text { text: "Delete " + ConversationState.clear-range + " from “" + ConversationState.chat-title + "” on this computer only?"; wrap: word-wrap; }
+            Text { text: "You can’t undo this in Sen. Drafts, unsent messages and your history on LINE will be preserved."; color: Tokens.secondary; wrap: word-wrap; }
+            HorizontalLayout { alignment: end; spacing: 8px;
+                clear-cancel := Button { text: "Cancel"; clicked => { clear-history.dismissed(); } }
+                Button { text: "Delete messages"; danger: true; primary: true;
+                    clicked => {
+                        ConversationState.clear-history(ConversationState.clear-chat, ConversationState.clear-period);
+                        clear-history.dismissed();
+                    }
+                }
+            }
+        }
+    }
     profile := Rectangle {
         x: ShellState.profile-sheet ? (ShellState.narrow ? 0px : ShellState.rail-width + ShellState.browser-width) : parent.width - ShellState.panel-width;
         width: ShellState.profile-sheet ? parent.width - self.x : ShellState.panel-width; height: parent.height;

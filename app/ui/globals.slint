@@ -45,7 +45,7 @@ export global ShellState {
     out property <bool> profile-sheet: self.window-width < self.rail-width + self.browser-width + self.conversation-min-width + self.panel-width;
     in-out property <bool> ime-active: false;
     callback quit();
-    out property <bool> window-modal-open: SettingsState.logout-open || self.extension-modal-open || AttachmentState.attachments-open || NewChatState.new-chat-open || AuthState.auth-open || ViewerState.viewer-open || SettingsState.settings-open || ConversationState.recovery-kind != RecoveryKind.none || DetailState.detail-dialog != DetailAction.none;
+    out property <bool> window-modal-open: ConversationState.clear-chat != "" || SettingsState.logout-open || self.extension-modal-open || AttachmentState.attachments-open || NewChatState.new-chat-open || AuthState.auth-open || ViewerState.viewer-open || SettingsState.settings-open || ConversationState.recovery-kind != RecoveryKind.none || DetailState.detail-dialog != DetailAction.none;
     out property <bool> modal-open: self.window-modal-open || (self.profile-sheet && DetailState.detail-open);
     in-out property <ConnectionState> connection: local;
     out property <bool> connected: self.connection == ConnectionState.online;
@@ -96,9 +96,20 @@ export global FriendsState {
 }
 export enum RecoveryKind { none, edit, unsend }
 export enum RecoveryAction { cancel, replace, append, unsend }
+export enum HistoryPeriod { one-week, three-months, six-months, one-year, two-years, all }
 export global ConversationState {
     in-out property <bool> history-virtual;
     in-out property <string> chat-id;
+    in-out property <string> clear-chat;
+    in-out property <string> clear-range;
+    in-out property <HistoryPeriod> clear-period;
+    public function request-clear(period: HistoryPeriod, range: string) {
+        self.clear-period = period;
+        self.clear-range = range;
+        self.clear-chat = self.chat-id;
+    }
+    changed chat-id => { self.clear-chat = ""; }
+    callback clear-history(string, HistoryPeriod);
     in-out property <int> window-sub;
     in-out property <string> chat-initial;
     in-out property <image> chat-avatar;

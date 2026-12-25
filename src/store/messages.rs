@@ -358,6 +358,34 @@ fn add_segment(conn: &Connection, chat: &ChatId, range: Segment) -> Result<()> {
     Ok(())
 }
 impl Store {
+    pub fn clear_history(&mut self, chat: &ChatId, before_ms: i64) -> Result<()> {
+        self.mutate(|tx, changes| {
+            // Keep the boundary across refreshes, including pages already in flight.
+            tx.execute(
+                "UPDATE chat SET history_before=max(coalesce(history_before,0),?2) WHERE chat_id=?1",
+                params![chat.0, before_ms],
+            )?;
+            let mut delete = tx.prepare(
+                "DELETE FROM message WHERE chat_id=?1 AND server_id IS NOT NULL
+                 AND sort_ts<?2 RETURNING key",
+            )?;
+            for key in delete.query_map(params![chat.0, before_ms], |r| r.get(0).map(Key))? {
+                changes.messages_removed.insert(key?);
+            }
+            tx.execute(
+                "DELETE FROM segment WHERE chat_id=?1 AND hi_ts<?2",
+                params![chat.0, before_ms],
+            )?;
+            tx.execute(
+                "UPDATE segment SET lo_ts=?2,lo_id='',reaches_start=1
+                 WHERE chat_id=?1 AND lo_ts<?2",
+                params![chat.0, before_ms],
+            )?;
+            changes.chats_changed.insert(chat.clone());
+            Ok(())
+        })
+    }
+
     pub fn apply_page(
         &mut self,
         chat: &ChatId,
@@ -372,8 +400,14 @@ impl Store {
         }
         self.mutate(|tx, c| {
             ensure_chat(tx, chat)?;
+            let cutoff = history_before(tx, chat)?;
+            let mut reaches_start = reaches_start;
             let mut cursors = Vec::new();
             for input in messages {
+                if server_time(input) < cutoff {
+                    reaches_start = true;
+                    continue;
+                }
                 cursors.push(merge_server_row(tx, c, input, None)?.sort);
             }
             match &kind {
@@ -421,6 +455,9 @@ impl Store {
             } else {
                 None
             };
+            if pending.is_none() && server_time(message) < history_before(tx, chat)? {
+                return Ok(());
+            }
             let row = merge_server_row(tx, c, message, pending)?;
             let lo = if continuous {
                 segments(tx, chat)?

@@ -377,6 +377,55 @@ fn gap_before_unread_message_keeps_its_geometry() {
 }
 
 #[test]
+fn remove_local_history_requires_confirmation_for_the_selected_chat() {
+    std::thread::spawn(|| {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = window::create_app_window().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(980., 720.));
+        let conversation = ui.global::<ConversationState>();
+        conversation.set_has_chat(true);
+        conversation.set_chat_id("alice".into());
+        conversation.set_chat_title("Alice".into());
+        ui.global::<ShellState>().set_show_conversation(true);
+        let removed = Rc::new(RefCell::new(Vec::new()));
+        let captured = removed.clone();
+        conversation.on_clear_history(move |chat, period| {
+            captured.borrow_mut().push((chat.to_string(), period));
+        });
+        ui.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        let click = |label| {
+            element(&ui, label).mock_single_click(slint::platform::PointerEventButton::Left);
+            slint::platform::update_timers_and_animations();
+        };
+        for (label, period) in [
+            ("Messages older than 2 years…", HistoryPeriod::TwoYears),
+            ("Messages older than 1 year…", HistoryPeriod::OneYear),
+            ("Messages older than 6 months…", HistoryPeriod::SixMonths),
+            ("Messages older than 3 months…", HistoryPeriod::ThreeMonths),
+            ("Messages older than 1 week…", HistoryPeriod::OneWeek),
+        ] {
+            click("More");
+            click("Clear chat history");
+            click(label);
+            assert!(ui.global::<ShellState>().get_modal_open());
+            assert_eq!(conversation.get_clear_period(), period);
+            click("Cancel");
+            assert!(removed.borrow().is_empty());
+        }
+        click("More");
+        click("Clear chat history");
+        click("All messages…");
+        click("Delete messages");
+        assert_eq!(*removed.borrow(), vec![("alice".to_string(), HistoryPeriod::All)]);
+        assert!(!ui.global::<ShellState>().get_modal_open());
+        ui.hide().unwrap();
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn copy_message_preserves_the_selected_text() {
     std::thread::spawn(|| {
         use i_slint_backend_testing::ElementHandle;

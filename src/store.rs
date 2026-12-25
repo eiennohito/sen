@@ -11,7 +11,7 @@ use std::path::Path;
 use types::Result;
 pub use types::*;
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 const MIGRATIONS: &[(i64, &str)] = &[
     (13, "ALTER TABLE chat DROP COLUMN unread_stale"),
     (
@@ -26,6 +26,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
            AND (EXISTS (SELECT 1 FROM message m WHERE m.chat_id=chat.chat_id)
              OR EXISTS (SELECT 1 FROM draft d WHERE d.chat_id=chat.chat_id AND d.text<>''));",
     ),
+    (16, "ALTER TABLE chat ADD COLUMN history_before INTEGER"),
 ];
 
 /// Sole-writer account store. Every mutation commits atomically before returning deltas.
@@ -227,6 +228,15 @@ impl Store {
         Ok(())
     }
 }
+fn history_before(conn: &Connection, chat: &ChatId) -> Result<i64> {
+    let cutoff: Option<i64> = conn.query_row(
+        "SELECT (SELECT history_before FROM chat WHERE chat_id=?)",
+        [&chat.0],
+        |r| r.get(0),
+    )?;
+    Ok(cutoff.unwrap_or(i64::MIN))
+}
+
 fn ensure_chat(tx: &Connection, chat: &ChatId) -> Result<()> {
     tx.execute("INSERT OR IGNORE INTO chat(chat_id) VALUES(?)", [&chat.0])?;
     Ok(())
@@ -237,16 +247,18 @@ pub(crate) fn server_sort(id: &ServerId) -> String {
 
 impl Store {
     /// Operation and checkpoint form one durable commit, including non-message ops.
-    pub fn apply_operation(&mut self, live: &LiveOperation, continuous: bool) -> types::Result<()> {
+    /// Returns whether a new message was stored, excluding filtered history.
+    pub fn apply_operation(&mut self, live: &LiveOperation, continuous: bool) -> types::Result<bool> {
         use Operation as Op;
         self.conn.execute_batch("SAVEPOINT live_operation")?;
         let result = (|| {
-            let fresh = match &live.op {
-                Op::Message(m) => !self.contains_server(&m.server_id)?,
-                _ => false,
-            };
+            let mut fresh = false;
             match &live.op {
-                Op::Message(m) => self.apply_live(&m.chat_id, m, continuous)?,
+                Op::Message(m) => {
+                    let known = self.contains_server(&m.server_id)?;
+                    self.apply_live(&m.chat_id, m, continuous)?;
+                    fresh = !known && self.contains_server(&m.server_id)?;
+                }
                 Op::Receipt { chat, up_to } => self.advance_read_receipt(chat, up_to.clone())?,
                 Op::Read { chat, up_to } => {
                     self.mark_read(chat, up_to.clone())?;
@@ -284,12 +296,12 @@ impl Store {
                 }
             }
             self.set_sync_revision(live.revision)?;
-            Ok(())
+            Ok(fresh)
         })();
         match result {
-            Ok(()) => {
+            Ok(fresh) => {
                 self.conn.execute_batch("RELEASE live_operation")?;
-                Ok(())
+                Ok(fresh)
             }
             Err(e) => {
                 self.conn

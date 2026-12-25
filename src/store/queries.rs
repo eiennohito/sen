@@ -203,8 +203,9 @@ impl Store {
         .pop();
         let mut gaps = Vec::new();
         let first_confirmed = selected.iter().find(|m| m.server_id.is_some());
+        let cleared = first_stored.is_none() && history_before(&self.conn, chat)? != i64::MIN;
         let reaches_start = first_confirmed.map_or_else(
-            || first_stored.is_none() && seg.iter().any(|s| s.start),
+            || cleared || first_stored.is_none() && seg.iter().any(|s| s.start),
             |first| {
                 seg.iter()
                     .any(|s| s.start && s.lo <= first.sort && first.sort <= s.hi)
@@ -281,7 +282,10 @@ impl Store {
              d.text,d.cursor,d.anchor,d.updated,
              (SELECT count(*) FROM message f WHERE f.chat_id=c.chat_id AND f.server_id IS NULL
               AND json_type(f.delivery,'$.Rejected') IS NOT NULL),
-             max(coalesce(c.last_activity,0),coalesce(m.sort_ts,0)) AS activity,d.reply_json, {UNREAD_COLUMNS}
+             max(coalesce(c.last_activity,0),coalesce(m.sort_ts,0)) AS activity,d.reply_json, {UNREAD_COLUMNS},
+             CASE WHEN c.history_before IS NOT NULL THEN
+                (SELECT count(*) FROM message WHERE chat_id=c.chat_id AND outgoing=0 AND server_id IS NOT NULL)
+             END
              FROM chat c
              LEFT JOIN message m ON m.key=(SELECT key FROM message WHERE chat_id=c.chat_id
                  ORDER BY sort_ts DESC,sort_id DESC LIMIT 1)
@@ -299,7 +303,8 @@ impl Store {
                 ],
                 |r| {
                     let chat = decode_chat(r)?;
-                    let unread_count = unread(&decode_unread(r, &chat, 36)?);
+                    let unread_count = unread(&decode_unread(r, &chat, 36)?)
+                        .min(r.get::<_, Option<u32>>(39)?.unwrap_or(u32::MAX));
                     Ok(ChatListItem {
                         unread_count,
                         chat,
@@ -798,7 +803,8 @@ pub(super) fn head_needs_refresh(conn: &Connection, chat: &ChatId) -> Result<boo
         _ => false,
     };
     if newer_hint {
-        return Ok(true);
+        let cutoff = history_before(conn, chat)?;
+        return Ok(record.last_message_ms.is_none_or(|ts| ts >= cutoff));
     }
     let Some(newest) = confirmed else {
         return Ok(false);

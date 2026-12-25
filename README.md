@@ -50,6 +50,9 @@ places. Bug reports with steps to reproduce are welcome.
 ## What works
 
 - Chats, groups and friends, with search across kana and romaji.
+- **More → Clear chat history** in a chat clears messages from this computer.
+  Sen remembers the cutoff for that chat so syncing won't restore removed messages.
+  Drafts, unsent messages, downloaded files and history on LINE stay intact.
 - Text, replies, mentions, LINE emoji, stickers, photos, files and Flex
   (rich) messages. Rich text is selectable.
 - Photos open in your default image viewer and videos play in your default

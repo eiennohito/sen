@@ -55,6 +55,74 @@ fn pending(s: &mut Store, seq: u32) -> Key {
 }
 
 #[test]
+fn local_history_clear_preserves_boundary_other_chats_and_unsent_work() {
+    let mut s = store();
+    page(&mut s, &[1, 2, 3, 4], false);
+    let mut other = input(5);
+    other.chat_id = ChatId("other".into());
+    other.created_ms = 1;
+    s.apply_live(&other.chat_id, &other, false).unwrap();
+    let key = pending(&mut s, 9);
+    let draft = Draft {
+        text: "draft".into(),
+        cursor: 5,
+        anchor: 5,
+        updated: 1,
+        reply: None,
+    };
+    s.save_draft(&chat(), &draft).unwrap();
+    s.take_changes();
+    s.clear_history(&chat(), 3).unwrap();
+    assert_eq!(s.take_changes().messages_removed.len(), 2);
+    let window = s.window(&chat(), Anchor::Latest, 10, 0).unwrap();
+    assert!(window.reaches_start && window.gaps.is_empty());
+    assert_eq!(window.rows[0].server_id, Some(id(3)));
+    assert_eq!(window.rows.len(), 3);
+    s.clear_history(&chat(), 200).unwrap();
+    assert_eq!(all(&s), vec![s.message(key).unwrap()]);
+    assert!(s.contains_server(&other.server_id).unwrap());
+    assert_eq!(s.load_draft(&chat()).unwrap(), Some(draft));
+    assert!(s.pending_reads().unwrap().is_empty());
+}
+
+#[test]
+fn cleared_history_stays_local_and_does_not_return_on_sync() {
+    let dir = TempDir::new();
+    let mut s = Store::open(&dir.0).unwrap();
+    let metadata = ChatInput {
+        id: chat(),
+        server_unread: 2,
+        last_message_id: Some(id(2)),
+        last_message_ms: Some(2),
+        ..Default::default()
+    };
+    s.upsert_chats(std::slice::from_ref(&metadata), false).unwrap();
+    page(&mut s, &[1, 2], true);
+    s.clear_history(&chat(), 3).unwrap();
+    drop(s);
+    let mut s = Store::open(&dir.0).unwrap();
+    s.upsert_chats(&[metadata], false).unwrap();
+    s.clear_history(&chat(), 2).unwrap();
+    page(&mut s, &[1, 2], false);
+    let old = LiveOperation {
+        revision: 42,
+        replay: false,
+        op: Operation::Message(Box::new(input(2))),
+    };
+    assert!(!s.apply_operation(&old, false).unwrap());
+    assert_eq!(s.sync_revision().unwrap(), 42);
+    let window = s.window(&chat(), Anchor::Latest, 10, 0).unwrap();
+    assert!(window.rows.is_empty() && window.reaches_end && window.reaches_start);
+    let item = s.chat_item(&chat()).unwrap().unwrap();
+    assert_eq!(item.unread_count, 0);
+    assert!(item.preview.is_none());
+    page(&mut s, &[2, 3], false);
+    assert_eq!(all(&s).len(), 1);
+    assert!(s.contains_server(&id(3)).unwrap());
+    assert!(s.window(&chat(), Anchor::Latest, 10, 0).unwrap().reaches_start);
+}
+
+#[test]
 fn stale_page_preserves_confirmed_pending_row() {
     let mut s = store();
     let key = pending(&mut s, 1);
@@ -910,7 +978,11 @@ fn v13_migration_preserves_local_data() {
         .unwrap();
     conn.pragma_update(None, "user_version", 13).unwrap();
     let mut s = Store::initialize(conn).unwrap();
-    page(&mut s, &[1, 2], true);
+    // Seed the legacy database without using the current history filter.
+    for seq in [1, 2] {
+        pending(&mut s, seq);
+        s.link_sent(seq, id(seq.into()), seq.into()).unwrap();
+    }
     pending(&mut s, 3);
     s.upsert_chats(
         &[ChatInput {
@@ -965,7 +1037,7 @@ fn v13_migration_preserves_local_data() {
                 let columns: Vec<String> = conn
                     .prepare(&format!(
                         "SELECT name FROM pragma_table_info('{table}')
-                     WHERE name NOT IN ('unread_stale','capable_buddy','contact_status') ORDER BY cid"
+                     WHERE name NOT IN ('unread_stale','capable_buddy','contact_status','history_before') ORDER BY cid"
                     ))
                     .unwrap()
                     .query_map([], |r| r.get(0))
@@ -997,7 +1069,7 @@ fn v13_migration_preserves_local_data() {
         s.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        16
+        SCHEMA_VERSION
     );
     assert_eq!(snapshot(&s.conn), before);
     assert_eq!(
@@ -1024,14 +1096,15 @@ fn newer_schema_is_refused_without_changing_file() {
     let mut s = Store::open(&dir.0).unwrap();
     page(&mut s, &[1, 2], true);
     pending(&mut s, 1);
-    s.conn.pragma_update(None, "user_version", 17).unwrap();
+    let newer = SCHEMA_VERSION + 1;
+    s.conn.pragma_update(None, "user_version", newer).unwrap();
     drop(s);
     let path = dir.0.join("store.sqlite3");
     let before = std::fs::read(&path).unwrap();
     let error = Store::open(&dir.0)
         .err()
         .expect("newer store must be refused");
-    assert!(error.to_string().contains("17"), "{error}");
+    assert!(error.to_string().contains(&newer.to_string()), "{error}");
     assert!(error.to_string().contains("newer"), "{error}");
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
@@ -1245,6 +1318,9 @@ fn v15_migration_restores_hidden_chats_with_history_without_resurrecting_left_or
     )
     .unwrap();
     s.conn.execute("UPDATE chat SET removed=1", []).unwrap();
+    s.conn
+        .execute_batch("ALTER TABLE chat DROP COLUMN history_before")
+        .unwrap();
     drop(s);
 
     let reopened = Store::open(&dir.0).unwrap();
@@ -1253,7 +1329,7 @@ fn v15_migration_restores_hidden_chats_with_history_without_resurrecting_left_or
             .conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        16
+        SCHEMA_VERSION
     );
     let listed: std::collections::BTreeSet<_> = reopened
         .chat_list(10, 0)

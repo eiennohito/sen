@@ -69,7 +69,7 @@ flowchart LR
 keys. The desktop account database is
 `$XDG_DATA_HOME/sen/<mid>/store.sqlite3`.
 Directory creation requests mode 0700. The database is not encrypted.
-`SCHEMA_VERSION` is 14. On open, the ordered `MIGRATIONS` list in
+`SCHEMA_VERSION` is 17. On open, the ordered `MIGRATIONS` list in
 `src/store.rs` applies steps keyed by their from-version. All applicable steps
 and SQLite `user_version` updates commit in one transaction; an error rolls
 them back. The 13 → 14 step drops the obsolete unread uncertainty column,
@@ -78,7 +78,10 @@ changes add a step and bump the version; the local store must survive.
 Newer-than-known versions are refused before any schema or journal changes.
 Versions older than 13 predate migrations: the database, WAL and shared-memory
 files are removed and the current schema is created.
-Fresh stores are created directly at 14. The saved session is stored separately.
+Fresh stores are created directly at 17. The saved session is stored separately.
+The 16 → 17 migration adds an optional per-chat history cutoff in milliseconds.
+Clearing history deletes confirmed messages before that time and filters them
+from subsequent pages and live events without changing server read markers.
 
 The tables in `src/store/schema.sql` are:
 
