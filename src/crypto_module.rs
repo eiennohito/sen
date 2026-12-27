@@ -117,10 +117,6 @@ pub fn resolve(
     Ok(module)
 }
 impl CryptoModule {
-    pub(crate) fn runtime(&self, bytes: &[u8]) -> Result<crate::runtime::Runtime> {
-        crate::runtime::Runtime::new(bytes, &self.version)
-            .map_err(|error| module_error(error, &self.wasm))
-    }
     pub fn read(&self) -> Result<Vec<u8>> {
         fs::read(&self.wasm).context(SignInFailure::CryptoModule(self.wasm.clone()))
     }

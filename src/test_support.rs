@@ -1,41 +1,21 @@
 //! Tests require the installed public extension module.
 #[cfg(test)]
 pub(crate) fn installed_module() -> crate::crypto_module::CryptoModule {
-    crate::crypto_module::resolve(None, None).unwrap_or_else(|error| {
-        panic!("WASM tests require <config>/{{google-chrome*,chromium}}/<profile>/Extensions/{}/<version>/static/js/ltsm.wasm: {error}", crate::crypto_module::EXTENSION_ID)
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn compiled_module() -> &'static wasmi::Module {
-    static MODULE: std::sync::OnceLock<wasmi::Module> = std::sync::OnceLock::new();
-    MODULE.get_or_init(|| {
-        let bytes = installed_module().read().unwrap();
-        wasmi::Module::new(&wasmi::Engine::default(), &bytes).unwrap()
-    })
-}
-
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct TestRuntime(pub Option<crate::runtime::Runtime>);
-#[cfg(test)]
-impl From<crate::runtime::Runtime> for TestRuntime {
-    fn from(runtime: crate::runtime::Runtime) -> Self {
-        Self(Some(runtime))
-    }
-}
-#[cfg(test)]
-impl std::ops::Deref for TestRuntime {
-    type Target = crate::runtime::Runtime;
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref().expect("HTTP-only test used crypto")
-    }
-}
-#[cfg(test)]
-impl std::ops::DerefMut for TestRuntime {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0.as_mut().expect("HTTP-only test used crypto")
-    }
+    crate::crypto_module::resolve(None, None)
+        .or_else(|_| {
+            let local = std::path::PathBuf::from("artifacts/line-3.7.2/ltsm.wasm");
+            if local.is_file() {
+                Ok(crate::crypto_module::CryptoModule {
+                    wasm: local,
+                    version: "3.7.2".into(),
+                })
+            } else {
+                Err(anyhow::anyhow!("missing local wasm artifact"))
+            }
+        })
+        .unwrap_or_else(|error| {
+            panic!("WASM tests require <config>/{{google-chrome*,chromium}}/<profile>/Extensions/{}/<version>/static/js/ltsm.wasm or artifacts/line-3.7.2/ltsm.wasm: {error}", crate::crypto_module::EXTENSION_ID)
+        })
 }
 
 /// Tiny JPEG with an EXIF orientation-6 IFD, constructed rather than checked in.

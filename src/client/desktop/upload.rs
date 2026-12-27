@@ -16,11 +16,19 @@ impl Client {
     > {
         let mut token = self.media_access()?.to_owned();
         let content_type = if item.photo.is_some() { 1 } else { 14 };
-        let flow = self.talk("determineMediaMessageFlow", json!([{"chatMid":to}]))?;
-        ensure!(
-            flow["flowMap"][content_type.to_string()] == 2,
-            "unsupported media flow"
-        );
+        let flow = self.api.call_talk(
+            "determineMediaMessageFlow",
+            &wire::args_determine_media_message_flow(to),
+        )?;
+        let supported = flow
+            .as_struct()
+            .and_then(|s| s.map_field(1))
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|(k, v)| k.as_i32() == Some(content_type) && v.as_i32() == Some(2))
+            });
+        ensure!(supported, "unsupported media flow");
         let mut http = self.api.http.assets();
         Ok(move |activity, progress: &mut dyn FnMut(f32)| {
             http.activity = activity;
@@ -131,14 +139,14 @@ fn upload(
     progress: &mut dyn FnMut(u64),
 ) -> Result<String> {
     let bytes = bytes::Bytes::from(bytes);
-    let application = format!("CHROMEOS\t{}\tChrome_OS\t", http.client_version);
+    let application = http.application.as_str();
     let send = |token: &str, progress: &mut dyn FnMut(u64)| {
         http.upload(
             url,
             &[
                 ("x-obs-params", params),
                 ("x-line-access", token),
-                ("x-line-application", &application),
+                ("x-line-application", application),
             ],
             bytes.clone(),
             progress,

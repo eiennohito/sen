@@ -311,7 +311,10 @@ impl Proxy {
 #[derive(Clone)]
 pub(crate) struct Transport {
     pub(in crate::client) client_version: String,
+    pub(in crate::client) application: String,
+    pub(in crate::client) user_agent: String,
     base: String,
+    pub(in crate::client) enc_url: String,
     runtime: &'static Runtime,
     tls: TlsConnector,
     proxy: Option<Proxy>,
@@ -327,11 +330,18 @@ impl Transport {
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        Self::configured(client_version, BASE.into(), Proxy::environment()?, roots)
+        Self::configured(
+            client_version,
+            BASE.into(),
+            super::legy::LEGY_ENC_URL.into(),
+            Proxy::environment()?,
+            roots,
+        )
     }
     fn configured(
         client_version: &str,
         base: String,
+        enc_url: String,
         proxy: Option<Proxy>,
         roots: rustls::RootCertStore,
     ) -> Result<Self> {
@@ -344,7 +354,10 @@ impl Transport {
         .with_no_client_auth();
         Ok(Self {
             client_version: client_version.into(),
+            application: super::application_header(client_version),
+            user_agent: format!("Line/{client_version}"),
             base,
+            enc_url,
             runtime: Runtime::shared()?,
             tls: TlsConnector::from(Arc::new(config)),
             proxy,
@@ -619,6 +632,7 @@ impl Transport {
             clock: self.clock.clone(),
         })
     }
+    #[cfg(test)]
     pub(super) fn request(
         &self,
         path: &str,
@@ -627,16 +641,50 @@ impl Transport {
         timeout: Duration,
     ) -> Result<(u16, Vec<u8>)> {
         ensure!(path.starts_with("/api/"), "invalid API path");
-        let mut reader = self.send(
-            "POST",
-            &format!("{}{path}", self.base),
-            headers,
+        let (status, _headers, bytes) = self.request_bytes_cancellable(
+            path,
             Bytes::copy_from_slice(body.as_bytes()),
-            SendOptions::request(timeout, self.config.connect),
+            headers,
             None,
+            timeout,
         )?;
+        Ok((status, bytes))
+    }
+    pub(super) fn request_bytes_cancellable(
+        &self,
+        url_or_path: &str,
+        body: Bytes,
+        headers: &[(&str, &str)],
+        cancel: Option<Arc<CancelToken>>,
+        timeout: Duration,
+    ) -> Result<(u16, HeaderMap, Vec<u8>)> {
+        let url = if url_or_path.starts_with('/') {
+            ensure!(!url_or_path.contains(['\r', '\n']), "invalid request path");
+            format!("{}{url_or_path}", self.base)
+        } else {
+            ensure!(
+                url_or_path == self.enc_url || url_or_path.starts_with(&self.base),
+                "unsupported RPC URL"
+            );
+            url_or_path.to_owned()
+        };
+        let mut options = SendOptions::request(timeout, self.config.connect);
+        if cancel.is_some() {
+            options.cancel = cancel;
+        }
+        let mut reader = self.send("POST", &url, headers, body, options, None)?;
         let status = reader.status;
-        Ok((status, reader.capped(MAX_BODY, false)?))
+        let response_headers = reader.headers.clone();
+        Ok((status, response_headers, reader.capped(MAX_BODY, false)?))
+    }
+    pub(super) fn request_bytes(
+        &self,
+        url_or_path: &str,
+        body: Bytes,
+        headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<(u16, HeaderMap, Vec<u8>)> {
+        self.request_bytes_cancellable(url_or_path, body, headers, None, timeout)
     }
     pub(in crate::client) fn allowed_asset_url(&self, url: &str) -> bool {
         self.config.allowed_asset_url(url, None)
@@ -796,6 +844,7 @@ impl Transport {
         reader.capped(MAX_BODY, false)?;
         Ok(oid)
     }
+    #[cfg(test)]
     pub(super) fn stream<T>(
         &self,
         path: &str,
@@ -833,8 +882,15 @@ impl Transport {
     }
     #[cfg(test)]
     pub(in crate::client) fn local(client_version: &str, base: String) -> Self {
-        let mut transport =
-            Self::configured(client_version, base, None, rustls::RootCertStore::empty()).unwrap();
+        let enc_url = format!("{base}/enc");
+        let mut transport = Self::configured(
+            client_version,
+            base,
+            enc_url,
+            None,
+            rustls::RootCertStore::empty(),
+        )
+        .unwrap();
         transport.config.allow_http = true;
         transport
     }

@@ -1304,28 +1304,38 @@ mod product_interface_tests {
 
     #[test]
     fn product_bindings_match_product_calls() {
-        let callers = [
-            include_str!("client.rs"),
+        let extract = |source: &str| -> BTreeSet<String> {
+            source
+                .split("Call::")
+                .skip(1)
+                .map(|tail| {
+                    tail.split(|c: char| !c.is_ascii_alphanumeric())
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        };
+        for migrated in [
             include_str!("client/pairing.rs"),
             include_str!("client/desktop.rs"),
             include_str!("client/e2ee.rs")
                 .split("#[cfg(test)]")
                 .next()
                 .unwrap(),
-        ];
-        let used: BTreeSet<_> = callers
-            .iter()
-            .flat_map(|source| {
-                source.split("Call::").skip(1).map(|tail| {
-                    tail.split(|c: char| !c.is_ascii_alphanumeric())
-                        .next()
-                        .unwrap()
-                        .to_owned()
-                })
-            })
-            .collect();
-        let required = INTERFACE.iter().map(|call| format!("{call:?}")).collect();
-        assert_eq!(used, required);
+        ] {
+            assert!(
+                extract(migrated).is_empty(),
+                "migrated module still references WASM Call::"
+            );
+        }
+        let used = extract(include_str!("client.rs"));
+        let required: BTreeSet<_> = INTERFACE.iter().map(|call| format!("{call:?}")).collect();
+        assert!(
+            used.is_subset(&required),
+            "unexpected Call:: references in client.rs: {:?}",
+            used.difference(&required).collect::<Vec<_>>()
+        );
     }
 
     #[test]

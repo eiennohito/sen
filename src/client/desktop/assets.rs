@@ -1,6 +1,7 @@
 //! Private, account-scoped thumbnail cache. Never stores URLs or media keys.
 use super::*;
 use image::{ImageFormat, ImageReader};
+use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
 const DISK_LIMIT: u64 = 128 * 1024 * 1024;
@@ -402,13 +403,13 @@ impl Asset {
             return Err(failure.into());
         }
         ensure!(http.allowed_asset_url(&self.url), Failure::UnsupportedHost);
-        let application = format!("CHROMEOS\t{}\tChrome_OS\t", http.client_version);
+        let application = http.application.as_str();
         let mut headers = Vec::new();
         if self.private {
             let token = access_token.ok_or(Failure::Network)?;
             ensure!(!token.contains(['\r', '\n']), "invalid media token");
             headers.push(("X-Line-Access", token));
-            headers.push(("X-Line-Application", application.as_str()));
+            headers.push(("X-Line-Application", application));
             if let Some(meta) = &self.talk_meta {
                 headers.push(("X-Talk-Meta", meta.as_str()));
             }

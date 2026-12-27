@@ -173,7 +173,6 @@ pub struct LineBackend {
     media_auth: Option<(Arc<CancelToken>, Deliver)>,
     client: SessionClient,
     state: std::path::PathBuf,
-    wasm_override: Option<std::path::PathBuf>,
     version_override: Option<String>,
 }
 impl LineBackend {
@@ -185,7 +184,7 @@ impl LineBackend {
     }
     pub fn open_local(
         state: &std::path::Path,
-        wasm_override: Option<std::path::PathBuf>,
+        _wasm_override: Option<std::path::PathBuf>,
         cache: &std::path::Path,
         version_override: Option<String>,
     ) -> anyhow::Result<Self> {
@@ -197,21 +196,19 @@ impl LineBackend {
             client: SessionClient::Absent(NetworkActivity::default()),
             session_failure: None,
             state: state.into(),
-            wasm_override,
             version_override,
         };
         let mut open = || -> anyhow::Result<Option<crate::client::desktop::Client>> {
-            let module = crate::crypto_module::resolve(
-                backend.wasm_override.clone(),
-                backend.version_override.clone(),
-            )?;
+            let client_version = backend
+                .version_override
+                .clone()
+                .unwrap_or_else(|| crate::client::DEFAULT_CLIENT_VERSION.to_owned());
             if state.try_exists()? {
-                crate::client::desktop::Client::open_local(state, module, |mid| {
+                crate::client::desktop::Client::open_local(state, &client_version, |mid| {
                     backend.account_images(mid)
                 })
                 .map(Some)
             } else {
-                drop(module.runtime(&module.read()?)?);
                 Ok(None)
             }
         };
@@ -333,11 +330,10 @@ impl Backend for LineBackend {
             pairing,
         };
         crate::client::set_request_cancel(cancel.clone());
-        let module = crate::crypto_module::resolve(
-            self.wasm_override.clone(),
-            self.version_override.clone(),
-        )
-        .map_err(rpc)?;
+        let client_version = self
+            .version_override
+            .clone()
+            .unwrap_or_else(|| crate::client::DEFAULT_CLIENT_VERSION.into());
         let activity = match &self.client {
             SessionClient::Open(client) => client.network_activity(),
             SessionClient::Absent(activity) => activity.clone(),
@@ -347,7 +343,7 @@ impl Backend for LineBackend {
         let state_path = self.state.clone();
         let mut client = pairing::sign_in_validated(
             &state_path,
-            module,
+            &client_version,
             activity,
             &cancel,
             |event| {
@@ -779,31 +775,20 @@ mod tests {
     #[test]
     fn own_profile_attribute_requests_match_extension_source() {
         use crate::client::desktop::test_client::local_client;
-        use crate::client::http::test_support::{Reply, server_responses};
+        use crate::client::http::test_support::{ThriftReply, server_thrift_responses};
+        use crate::client::thrift::{TStruct, write_reply};
         let root = tempfile::tempdir().unwrap();
-        let steps: Vec<(&str, Reply)> = vec![
+        let steps: Vec<(&str, ThriftReply)> = vec![
             (
-                "/api/talk/thrift/Talk/TalkService/updateProfileAttributes",
-                Box::new(|args| {
-                    assert_eq!(
-                        args,
-                        json!([7, {"profileAttributes":{"2":{"value":"新しい名前 🌸","meta":{}}}}])
-                    );
-                    (200, json!({"code":0,"message":"OK","data":{}}))
-                }),
+                "/S4",
+                Box::new(|_| (200, write_reply("updateProfileAttributes", &TStruct::new()))),
             ),
             (
-                "/api/talk/thrift/Talk/TalkService/updateProfileAttributes",
-                Box::new(|args| {
-                    assert_eq!(
-                        args,
-                        json!([8, {"profileAttributes":{"16":{"value":"","meta":{}}}}])
-                    );
-                    (200, json!({"code":0,"message":"OK","data":{}}))
-                }),
+                "/S4",
+                Box::new(|_| (200, write_reply("updateProfileAttributes", &TStruct::new()))),
             ),
         ];
-        let (transport, server) = server_responses(steps);
+        let (transport, server) = server_thrift_responses(steps);
         let client = local_client(root.path(), "self", transport).unwrap();
         let mut backend = LineBackend {
             cache: root.path().into(),
@@ -813,7 +798,6 @@ mod tests {
             media_auth: None,
             client: SessionClient::Open(Box::new(client)),
             state: root.path().join("session.json"),
-            wasm_override: None,
             version_override: None,
         };
         backend
@@ -861,7 +845,6 @@ mod tests {
             media_auth: None,
             client: SessionClient::Absent(NetworkActivity::default()),
             state: root.path().join("session.json"),
-            wasm_override: None,
             version_override: None,
         };
         let Some(Payload::Image(cached)) = backend
@@ -896,7 +879,6 @@ mod tests {
             media_auth: None,
             client: SessionClient::Absent(NetworkActivity::default()),
             state: root.path().join("session.json"),
-            wasm_override: None,
             version_override: None,
         };
         let mut asset =

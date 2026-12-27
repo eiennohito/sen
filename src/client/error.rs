@@ -98,6 +98,7 @@ pub enum SignInFailure {
     Phone,
     Cancelled,
     SavedSession,
+    LegacyChromeSession,
     SessionStoreMismatch,
     SessionKeyMissing,
     SessionIo,
@@ -214,6 +215,7 @@ impl SignInFailure {
             Self::Phone => "phone",
             Self::Cancelled => "cancelled",
             Self::SavedSession => "saved-session-corrupt",
+            Self::LegacyChromeSession => "legacy-chrome-session",
             Self::SessionStoreMismatch => "saved-session-store-mismatch",
             Self::SessionKeyMissing => "saved-session-key-missing",
             Self::SessionIo => "saved-session-io",
@@ -523,7 +525,10 @@ mod tests {
             api.state.token_v3_issue_result.access_token =
                 token.as_str().unwrap_or_default().into();
             assert_eq!(
-                classify(&api.call("/api/test", &json!([]), "", 0).unwrap_err()),
+                classify(
+                    &api.call_talk("getProfile", &Default::default())
+                        .unwrap_err()
+                ),
                 Failure::SignedOut(SignOutReason::NoSession)
             );
         }
@@ -535,28 +540,60 @@ mod tests {
 
     #[test]
     fn expired_rpc_refreshes_retries_and_rotates_tokens() -> anyhow::Result<()> {
-        use crate::client::http::test_support::{Reply, server_responses};
-        let steps = [
-            ("/api/test", json!({"code":10051,"data":{"code":119}})),
-            ("/api/auth/tokenRefresh", json!({"code":10202})),
-            ("/api/auth/tokenRefresh", json!({"code":0,"message":"OK","data":{"accessToken":"renewed","refreshToken":"rotated"}})),
-            ("/api/test", json!({"code":0,"message":"OK","data":{"value":"success"}})),
-        ].into_iter().map(|(path, response)| {
-            let reply: Reply = Box::new(move |args| {
-                assert_eq!(args, if path == "/api/test" { json!([7]) } else { json!({"refreshToken":"refresh"}) });
-                (200, response)
-            });
-            (path, reply)
-        }).collect();
-        let (http, server) = server_responses(steps);
+        use crate::client::http::test_support::{ThriftReply, server_thrift_responses};
+        use crate::client::thrift::{TValue, struct_fields, t_str, t_struct, write_reply};
+        let talk_err = |code: i32| {
+            write_reply(
+                "getProfile",
+                &struct_fields([(1, t_struct([(1, TValue::I32(code))]))]),
+            )
+        };
+        let refresh_err = |code: i32| {
+            write_reply(
+                "refresh",
+                &struct_fields([(1, t_struct([(1, TValue::I32(code))]))]),
+            )
+        };
+        let steps: Vec<(&'static str, ThriftReply)> = vec![
+            ("/S4", Box::new(move |_| (200, talk_err(119)))),
+            (
+                "/EXT/auth/tokenrefresh/v1",
+                Box::new(move |_| (200, refresh_err(1001))),
+            ),
+            (
+                "/EXT/auth/tokenrefresh/v1",
+                Box::new(|_| {
+                    (
+                        200,
+                        write_reply(
+                            "refresh",
+                            &struct_fields([(
+                                0,
+                                t_struct([(1, t_str("renewed")), (5, t_str("rotated"))]),
+                            )]),
+                        ),
+                    )
+                }),
+            ),
+            (
+                "/S4",
+                Box::new(|_| {
+                    (
+                        200,
+                        write_reply(
+                            "getProfile",
+                            &struct_fields([(0, t_struct([(1, t_str("success"))]))]),
+                        ),
+                    )
+                }),
+            ),
+        ];
+        let (http, server) = server_thrift_responses(steps);
         let mut api = super::super::Api::without_crypto()?;
         api.http = http;
         api.state.token_v3_issue_result.access_token = "expired".into();
         api.state.token_v3_issue_result.refresh_token = Some("refresh".into());
-        assert_eq!(
-            api.call("/api/test", &json!([7]), "", 0)?["value"],
-            "success"
-        );
+        assert_eq!(api.profile()?["mid"], "success");
         assert_eq!(*api.stream_access.read().unwrap(), "renewed");
         assert_eq!(api.state.token_v3_issue_result.access_token, "renewed");
         assert_eq!(
@@ -569,33 +606,31 @@ mod tests {
 
     #[test]
     fn second_119_ends_the_session() {
-        use crate::client::http::test_support::server_responses;
-        let (http, server) = server_responses(
-            [
-                ("/api/test", json!({"code":10051,"data":{"code":119}})),
-                (
-                    "/api/auth/tokenRefresh",
-                    json!({"code":0,"message":"OK","data":{"accessToken":"renewed"}}),
-                ),
-                ("/api/test", json!({"code":10051,"data":{"code":119}})),
-            ]
-            .into_iter()
-            .map(|(path, response)| {
-                let reply: super::super::http::test_support::Reply = Box::new(move |body| {
-                    assert_eq!(
-                        body,
-                        if path == "/api/test" {
-                            json!([])
-                        } else {
-                            json!({"refreshToken":"refresh"})
-                        }
-                    );
-                    (200, response)
-                });
-                (path, reply)
-            })
-            .collect(),
-        );
+        use crate::client::http::test_support::{ThriftReply, server_thrift_responses};
+        use crate::client::thrift::{TValue, struct_fields, t_str, t_struct, write_reply};
+        let talk_err = || {
+            write_reply(
+                "getProfile",
+                &struct_fields([(1, t_struct([(1, TValue::I32(119))]))]),
+            )
+        };
+        let steps: Vec<(&'static str, ThriftReply)> = vec![
+            ("/S4", Box::new(move |_| (200, talk_err()))),
+            (
+                "/EXT/auth/tokenrefresh/v1",
+                Box::new(|_| {
+                    (
+                        200,
+                        write_reply(
+                            "refresh",
+                            &struct_fields([(0, t_struct([(1, t_str("renewed"))]))]),
+                        ),
+                    )
+                }),
+            ),
+            ("/S4", Box::new(move |_| (200, talk_err()))),
+        ];
+        let (http, server) = server_thrift_responses(steps);
         let mut api = super::super::Api::without_crypto().unwrap();
         api.http = http;
         api.state.token_v3_issue_result = super::super::Tokens {
@@ -603,7 +638,9 @@ mod tests {
             refresh_token: Some("refresh".into()),
             rest: serde_json::from_value(json!({"expiresIn":123,"extra":{"a":true}})).unwrap(),
         };
-        let error = api.call("/api/test", &json!([]), "", 0).unwrap_err();
+        let error = api
+            .call_talk("getProfile", &Default::default())
+            .unwrap_err();
         assert_eq!(
             classify(&error),
             Failure::SignedOut(SignOutReason::TokenRefresh)
@@ -626,16 +663,4 @@ pub(super) mod wire_fixture {
     pub const KEY_ROTATED: i64 = 82;
     pub const SENDER_KEY_STALE: i64 = 83;
     pub const GROUP_KEY_ROTATED: i64 = 84;
-    pub fn talk(code: i64) -> serde_json::Value {
-        serde_json::json!({"code":10051,"data":{"code":code}})
-    }
-    pub fn refused_key() -> serde_json::Value {
-        talk(13)
-    }
-    pub fn signed_out() -> serde_json::Value {
-        talk(1)
-    }
-    pub fn qr_expired() -> serde_json::Value {
-        serde_json::json!({"code":10052,"data":{"statusCode":410}})
-    }
 }

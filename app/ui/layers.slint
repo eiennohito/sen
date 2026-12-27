@@ -68,19 +68,43 @@ export component Layers inherits Rectangle {
             spacing: 16px; alignment: start;
             Text { text: "閃"; font-size: Tokens.heading + 8px; font-weight: 800; color: Tokens.accent; horizontal-alignment: center; }
             Text { text: "Sign in"; font-size: Tokens.heading; font-weight: 600; horizontal-alignment: center; }
-            Text { text: AuthState.auth-prerequisite-missing ? "Sign-in needs a supported LINE for Chrome installation." : "Scan the code with LINE on your phone."; color: Tokens.secondary; font-size: Tokens.small; horizontal-alignment: center; wrap: word-wrap; }
-            if AuthState.auth-qr.width > 0: HorizontalLayout { alignment: center;
+            if AuthState.auth-error == "": Text {
+                text: AuthState.auth-pin != ""
+                    ? "Enter this verification code in LINE on your phone."
+                    : AuthState.auth-qr.width > 0
+                    ? "Scan this QR code with LINE on your phone."
+                    : AuthState.auth-busy
+                    ? "Connecting to LINE…"
+                    : AuthState.session-cause != ""
+                    ? AuthState.session-cause
+                    : "Link this computer with LINE on your phone.";
+                color: Tokens.secondary; font-size: Tokens.small; horizontal-alignment: center; wrap: word-wrap;
+            }
+            if AuthState.auth-qr.width > 0 && AuthState.auth-pin == "": HorizontalLayout { alignment: center;
                 Rectangle { width: 252px; height: 252px; background: white; border-radius: 12px;
                     Image { x: 16px; y: 16px; width: 220px; height: 220px; source: AuthState.auth-qr; image-fit: contain; accessible-role: image; accessible-label: "Scan this QR code with LINE on your phone"; }
                 }
             }
-            Text { text: AuthState.status; horizontal-alignment: center; color: Tokens.text; wrap: word-wrap; }
+            if AuthState.auth-pin != "": HorizontalLayout { alignment: center;
+                Rectangle {
+                    width: 220px; height: 68px; border-radius: 12px; background: Tokens.surface-2;
+                    Text {
+                        width: 100%; height: 100%;
+                        text: AuthState.auth-pin;
+                        font-size: 32px; font-weight: 700; letter-spacing: 6px;
+                        color: Tokens.text;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        accessible-label: "Verification code " + AuthState.auth-pin;
+                    }
+                }
+            }
+            if AuthState.status != "": Text { text: AuthState.status; horizontal-alignment: center; color: Tokens.text; wrap: word-wrap; }
             if AuthState.auth-error != "": Text { text: AuthState.auth-error; wrap: word-wrap; color: Tokens.danger; horizontal-alignment: center; }
             HorizontalLayout { alignment: center; spacing: 8px;
-                auth-back := Button { text: (AuthState.auth-phase == AuthPhase.cancelling) ? "Cancelling…" : "Back"; text-button: true; enabled: !(AuthState.auth-phase == AuthPhase.cancelling); clicked => { root.dismiss-auth(); } }
-                auth-start := Button { text: AuthState.auth-prerequisite-missing ? "Check again" : AuthState.auth-error != "" ? "Try again" : "Start"; primary: true; enabled: !AuthState.auth-busy; clicked => { AuthState.start-sign-in(); } }
+                auth-back := Button { text: (AuthState.auth-phase == AuthPhase.cancelling) ? "Cancelling…" : AuthState.auth-busy ? "Cancel" : "Back"; text-button: true; enabled: !(AuthState.auth-phase == AuthPhase.cancelling); clicked => { root.dismiss-auth(); } }
+                auth-start := Button { visible: !AuthState.auth-busy; text: AuthState.auth-error != "" ? "Try again" : "Show QR code"; primary: true; enabled: !AuthState.auth-busy; clicked => { AuthState.start-sign-in(); } }
             }
-            Text { text: "Signing in here signs LINE out in Chrome."; color: Tokens.secondary; font-size: Tokens.small; horizontal-alignment: center; wrap: word-wrap; }
+            if !AuthState.auth-busy && AuthState.auth-error == "": Text { text: "Signing in here signs out LINE on another PC."; color: Tokens.secondary; font-size: Tokens.small; horizontal-alignment: center; wrap: word-wrap; }
         }
     }
 

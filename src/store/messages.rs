@@ -325,7 +325,7 @@ pub(super) fn segments(conn: &Connection, chat: &ChatId) -> Result<Vec<Segment>>
     })?
     .collect::<std::result::Result<Vec<_>, _>>()?)
 }
-fn add_segment(conn: &Connection, chat: &ChatId, range: Segment) -> Result<()> {
+pub(super) fn add_segment(conn: &Connection, chat: &ChatId, range: Segment) -> Result<()> {
     ensure_chat(conn, chat)?;
     let mut all = segments(conn, chat)?;
     all.push(range);

@@ -52,7 +52,14 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
         }
         match panel {
             PanelState::Settings => ui.invoke_focus_settings_close(),
-            PanelState::SignIn => ui.invoke_focus_auth_start(),
+            PanelState::SignIn => {
+                let auth = ui.global::<AuthState>();
+                if !auth.get_auth_busy() {
+                    auth.set_auth_error("".into());
+                    auth.set_auth_stage("".into());
+                }
+                ui.invoke_focus_auth_start();
+            }
             _ => {}
         }
     });

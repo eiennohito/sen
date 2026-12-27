@@ -1002,12 +1002,18 @@ fn pending_row_rejects_retry_and_discard_without_changing_sequence() {
 }
 
 #[test]
-fn room_identity_is_case_sensitive() {
-    assert!(ChatId("R00000000000000000000000000000001".into()).is_room());
+fn room_identity_accepts_canonical_and_chrome_prefixes() {
     for id in [
+        "R00000000000000000000000000000001",
         "r00000000000000000000000000000001",
+    ] {
+        assert!(ChatId(id.into()).is_room());
+    }
+    for id in [
         "U00000000000000000000000000000001",
+        "u00000000000000000000000000000001",
         "C00000000000000000000000000000001",
+        "c00000000000000000000000000000001",
         "unknown",
     ] {
         assert!(!ChatId(id.into()).is_room());

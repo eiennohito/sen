@@ -70,9 +70,9 @@ mod tests {
 
     #[test]
     fn flex_bubbles_carousels_and_uri_actions() {
-        let module = crate::test_support::installed_module();
-        let (mut client, directory) =
-            super::super::test_client::client(super::super::Api::new(&module).unwrap());
+        let (mut client, directory) = super::super::test_client::client(
+            super::super::Api::new(super::super::DEFAULT_CLIENT_VERSION).unwrap(),
+        );
         let bubble = json!({"type":"bubble", "header":{"type":"text","text":"Title","weight":"bold"},
             "body":{"type":"box","contents":[{"type":"text","text":"First"},
                 {"type":"box","contents":[{"type":"text","text":"Nested"}]},

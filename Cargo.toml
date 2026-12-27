@@ -21,6 +21,10 @@ demo = []
 name = "crypto-harness"
 required-features = ["harness"]
 
+[[example]]
+name = "legy-probe"
+required-features = ["harness"]
+
 [dependencies]
 ttf-parser = "0.25.1"
 fontique = "=0.12.0"

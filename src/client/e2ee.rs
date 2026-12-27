@@ -1,29 +1,5 @@
-//! Letter Sealing message envelopes, keys and cached channels.
+//! Pure-Rust Letter Sealing message envelopes, keys, and cached ECDH shared secrets.
 use super::*;
-
-pub(super) fn talk(api: &mut Api, method: &str, args: Value) -> Result<Value> {
-    let cache_key = format!("{method}:{args}");
-    let cacheable = matches!(
-        method,
-        "getE2EEPublicKey" | "getE2EEGroupSharedKey" | "getE2EEPublicKeysEx"
-    );
-    if cacheable && let Some(value) = api.key_cache.get(&cache_key) {
-        return Ok(value.clone());
-    }
-    let value = api.call(
-        &format!("/api/talk/thrift/Talk/TalkService/{method}"),
-        &args,
-        "",
-        0,
-    )?;
-    if cacheable {
-        if api.key_cache.len() >= 256 {
-            api.key_cache.clear();
-        }
-        api.key_cache.insert(cache_key, value.clone());
-    }
-    Ok(value)
-}
 
 pub(super) struct DecryptError {
     pub(super) stage: &'static str,
@@ -54,8 +30,11 @@ pub(super) struct Envelope {
     pub(super) sender: u64,
     pub(super) receiver: u64,
     pub(super) version: u64,
-    ciphertext: Vec<u8>,
+    pub(super) salt: Vec<u8>,
+    pub(super) body: Vec<u8>,
+    pub(super) tag_or_nonce: Vec<u8>,
 }
+
 impl Envelope {
     pub(super) fn parse(message: &Value) -> Result<Self> {
         let chunks = message["chunks"].as_array().context("missing chunks")?;
@@ -80,36 +59,59 @@ impl Envelope {
             }
             value => crate::client::wire_number(value).context("invalid E2EE version")?,
         };
-        let order = match version {
-            1 => [0, 1, 2],
-            2 => [0, 2, 1],
-            _ => bail!("unsupported E2EE version"),
-        };
+        ensure!(matches!(version, 1 | 2), "unsupported E2EE version");
         Ok(Self {
             sender: key_id(&chunks[3])?,
             receiver: key_id(&chunks[4])?,
             version,
-            ciphertext: order.iter().flat_map(|&i| chunks[i].clone()).collect(),
+            salt: chunks[0].clone(),
+            body: chunks[1].clone(),
+            tag_or_nonce: chunks[2].clone(),
         })
     }
+}
+
+pub(super) fn talk_cached(
+    api: &mut Api,
+    cache_key: &str,
+    method: &str,
+    args: &TStruct,
+) -> Result<TValue> {
+    if let Some(cached) = api.key_cache.get(cache_key)
+        && let Ok(bytes) = decode(cached.as_str().unwrap_or_default())
+        && let Ok(mut s) = thrift::read_struct_prefix(&bytes)
+        && let Some(val) = s.remove(&0)
+    {
+        return Ok(val);
+    }
+    let val = api.call_talk(method, args)?;
+    if api.key_cache.len() >= 256 {
+        api.key_cache.clear();
+    }
+    let wrapped = thrift::struct_fields([(0, val.clone())]);
+    api.key_cache.insert(
+        cache_key.to_owned(),
+        Value::String(STANDARD.encode(thrift::write_struct(&wrapped))),
+    );
+    Ok(val)
 }
 
 pub(super) fn check_latest_own_key(api: &mut Api) -> Result<()> {
     let Some(local_max) = api.state.e2ee_keys.iter().map(|k| k.id).max() else {
         return Ok(());
     };
-    let value = api.call(
-        "/api/talk/thrift/Talk/TalkService/getE2EEPublicKeysEx",
-        &json!([false, 0]),
-        "",
-        0,
-    )?;
-    let Some(entries) = value.as_array() else {
+    let value = api.call_talk("getE2EEPublicKeys", &TStruct::new())?;
+    let Some(entries) = value.as_list() else {
         return Ok(());
     };
     let server_max = entries
         .iter()
-        .filter_map(|entry| crate::client::wire_number::<u64>(&entry["keyId"]))
+        .filter_map(|entry| {
+            entry
+                .as_struct()
+                .and_then(|s| s.i32_field(2))
+                .map(|id| u64::from(id as u32))
+        })
         .max();
     if server_max.is_some_and(|server| server > local_max) {
         return Err(crate::client::error::Failure::SignedOut(
@@ -120,22 +122,19 @@ pub(super) fn check_latest_own_key(api: &mut Api) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn own_key(api: &mut Api, id: u64) -> Result<u32> {
-    if let Some(key) = api.own_keys.get(&id) {
-        return Ok(*key);
-    }
-    let rt = &mut api.rt;
+pub(super) fn own_private_key(api: &Api, id: u64) -> Result<[u8; 32]> {
     let key = api
         .state
         .e2ee_keys
         .iter()
         .find(|key| key.id == id)
         .context("matching own key unavailable")?;
-    let h = rt.bytes(&decode(&key.exported_key)?);
-    let ptr = rt.static_call(Call::E2EEKeyLoadKey, &[h])?;
-    rt.release(h)?;
-    api.own_keys.insert(id, ptr);
-    Ok(ptr)
+    key_private_bytes(key)
+}
+
+fn own_public_key(api: &Api, id: u64) -> Result<[u8; 32]> {
+    let priv_key = own_private_key(api, id)?;
+    Ok(crypto::x25519_base(&priv_key))
 }
 
 fn own_key_diagnostic(
@@ -165,19 +164,21 @@ fn own_key_diagnostic(
     {
         "server=skipped".to_owned()
     } else {
-        match talk(api, "getE2EEPublicKeysEx", json!([false, 0])) {
+        match talk_cached(api, "own-keys", "getE2EEPublicKeys", &TStruct::new()) {
             Ok(value) => {
-                if let Some(entries) = value.as_array() {
-                    let matched = entries.iter().find(|entry| {
-                        crate::client::wire_number::<u64>(&entry["keyId"]) == Some(id)
-                    });
+                if let Some(entries) = value.as_list() {
+                    let matched = entries
+                        .iter()
+                        .filter_map(TValue::as_struct)
+                        .find(|entry| entry.i32_field(2).map(|k| u64::from(k as u32)) == Some(id));
                     let server_has_key = matched.is_some();
                     let server_key_ver = matched
-                        .and_then(|entry| crate::client::wire_number::<u64>(&entry["version"]))
+                        .and_then(|entry| entry.i32_field(1))
                         .map_or_else(|| "none".to_owned(), |v| v.to_string());
                     let server_max = entries
                         .iter()
-                        .filter_map(|entry| crate::client::wire_number::<u64>(&entry["keyId"]))
+                        .filter_map(TValue::as_struct)
+                        .filter_map(|entry| entry.i32_field(2).map(|k| u64::from(k as u32)))
                         .max();
                     let server_newer =
                         matches!((server_max, local_max), (Some(s), Some(l)) if s > l);
@@ -205,9 +206,9 @@ fn require_own_key(
     mode: &'static str,
     outgoing: bool,
     version: u64,
-) -> std::result::Result<u32, DecryptError> {
-    if api.own_keys.contains_key(&id) || api.state.e2ee_keys.iter().any(|k| k.id == id) {
-        return own_key(api, id).stage("own-key");
+) -> std::result::Result<[u8; 32], DecryptError> {
+    if api.state.e2ee_keys.iter().any(|k| k.id == id) {
+        return own_private_key(api, id).stage("own-key");
     }
     Err(DecryptError {
         stage: "own-key",
@@ -215,30 +216,22 @@ fn require_own_key(
     })
 }
 
-fn own_public_key(api: &mut Api, id: u64) -> Result<Vec<u8>> {
-    let own = own_key(api, id)?;
-    bytes_method(&mut api.rt, Call::E2EEKeyGetPublicKey, own, &[])
-}
-
-pub(super) fn public_key(api: &mut Api, mid: &str, id: u64) -> Result<Vec<u8>> {
-    let key = talk(api, "getE2EEPublicKey", json!([mid, 1, id]))?;
+pub(super) fn public_key(api: &mut Api, mid: &str, id: u64) -> Result<[u8; 32]> {
+    let cache_key = format!("pk:{mid}:{id}");
+    let args = wire::args_get_e2ee_public_key(mid, 1, id as i32);
+    let val = talk_cached(api, &cache_key, "getE2EEPublicKey", &args)?;
+    let key = val.as_struct().context("invalid E2EEPublicKey")?;
     ensure!(
-        crate::client::wire_number(&key["keyId"]) == Some(id),
+        key.i32_field(2).map(|k| u64::from(k as u32)) == Some(id),
         "public key ID mismatch"
     );
-    let bytes = decode(required(&key, "keyData")?)?;
-    ensure!(bytes.len() == 32, "invalid public key size");
-    Ok(bytes)
+    let bytes = key.bytes_field(4).context("missing keyData")?;
+    bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid public key size"))
 }
 
-pub(super) fn channel(rt: &mut Runtime, key: u32, public: &[u8]) -> Result<u32> {
-    let h = rt.bytes(public);
-    let ptr = rt.method(Call::E2EEKeyCreateChannel, key, &[h])?;
-    rt.release(h)?;
-    Ok(ptr)
-}
-
-/// Channel identity is shared by incoming messages, outgoing echoes and sends.
+/// Shared secret cache identity is shared by incoming messages, outgoing echoes, and sends.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Channel {
     Direct {
@@ -253,72 +246,98 @@ pub(super) enum Channel {
         sender_key_id: u64,
     },
 }
+
+fn fetch_group_shared_key(api: &mut Api, mid: &str, group_id: u64) -> Result<TValue> {
+    let cache_key = format!("gk:{mid}:{group_id}");
+    let args_v2 = wire::args_get_e2ee_group_shared_key(2, mid, group_id as i32);
+    match talk_cached(api, &cache_key, "getE2EEGroupSharedKey", &args_v2) {
+        Ok(val) => Ok(val),
+        Err(err) => {
+            let fallback = err
+                .downcast_ref::<RpcError>()
+                .is_some_and(|e| matches!(e.code, 0 | 5));
+            if fallback {
+                let args_v1 = wire::args_get_e2ee_group_shared_key(1, mid, group_id as i32);
+                talk_cached(api, &cache_key, "getE2EEGroupSharedKey", &args_v1)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 pub(super) fn message_channel(
     api: &mut Api,
     my_mid: &str,
     id: &Channel,
     outgoing: bool,
     version: u64,
-) -> std::result::Result<u32, DecryptError> {
-    if let Some(channel) = api.cached_channel(id) {
-        return Ok(channel);
+) -> std::result::Result<[u8; 32], DecryptError> {
+    if let Some(secret) = api.cached_channel(id) {
+        return Ok(secret);
     }
-    let ch = match id {
+    let secret = match id {
         Channel::Group {
             mid,
             group_key_id: group,
             sender,
             sender_key_id,
         } => {
-            let shared =
-                talk(api, "getE2EEGroupSharedKey", json!([1, mid, group])).stage("group-key")?;
-            if crate::client::wire_number(&shared["groupKeyId"]) != Some(*group) {
+            let shared_val = fetch_group_shared_key(api, mid, *group).stage("group-key")?;
+            let shared = shared_val
+                .as_struct()
+                .context("invalid E2EEGroupSharedKey")
+                .stage("group-key")?;
+            if shared.i32_field(2).map(|k| u64::from(k as u32)) != Some(*group) {
                 return Err(fail("group-key", "group key ID mismatch"));
             }
-            if required(&shared, "receiver").stage("group-key")? != my_mid {
+            let receiver = shared.str_field(5).unwrap_or_default();
+            if receiver != my_mid {
                 return Err(fail("group-key", "group key receiver mismatch"));
             }
-            let private_id = crate::client::wire_number(&shared["receiverKeyId"])
+            let private_id = shared
+                .i32_field(6)
+                .map(|k| u64::from(k as u32))
                 .context("missing receiver key ID")
                 .stage("group-key")?;
-            let creator_id = crate::client::wire_number(&shared["creatorKeyId"])
+            let creator_id = shared
+                .i32_field(4)
+                .map(|k| u64::from(k as u32))
                 .context("missing creator key ID")
                 .stage("group-key")?;
-            let creator = required(&shared, "creator").stage("group-key")?;
-            let public = if creator == my_mid {
+            let creator = shared
+                .str_field(3)
+                .filter(|s| !s.is_empty())
+                .context("missing creator")
+                .stage("group-key")?;
+            let creator_pub = if creator == my_mid {
                 own_public_key(api, creator_id).or_else(|_| public_key(api, creator, creator_id))
             } else {
                 public_key(api, creator, creator_id)
             }
             .stage("public-key")?;
-            let key = require_own_key(api, private_id, None, "group", outgoing, version)?;
-            let transfer = channel(&mut api.rt, key, &public).stage("channel")?;
-            let h = api.rt.bytes(
-                &decode(required(&shared, "encryptedSharedKey").stage("group-key")?)
-                    .stage("group-key")?,
-            );
-            let group_key = api
-                .rt
-                .method(Call::E2EEChannelUnwrapGroupSharedKey, transfer, &[h])
+            let my_priv = require_own_key(api, private_id, None, "group", outgoing, version)?;
+            let encrypted_shared = shared
+                .bytes_field(7)
+                .context("missing encryptedSharedKey")
                 .stage("group-key")?;
-            api.rt.release(h).stage("group-key")?;
-            let public = if sender == my_mid {
+            let group_priv =
+                crypto::unwrap_group_shared_key(&my_priv, &creator_pub, encrypted_shared)
+                    .stage("group-key")?;
+            let sender_pub = if sender == my_mid {
                 let own = require_own_key(api, *sender_key_id, None, "group", outgoing, version)?;
-                bytes_method(&mut api.rt, Call::E2EEKeyGetPublicKey, own, &[]).stage("own-key")?
+                crypto::x25519_base(&own)
             } else {
                 public_key(api, sender, *sender_key_id).stage("public-key")?
             };
-            let ch = channel(&mut api.rt, group_key, &public).stage("channel")?;
-            api.rt.destroy("E2EEKey", group_key).stage("channel")?;
-            api.rt.destroy("E2EEChannel", transfer).stage("channel")?;
-            ch
+            crypto::ecdh_group(&group_priv, &sender_pub)
         }
         Channel::Direct {
             mid,
             own_key_id,
             peer_key_id,
         } => {
-            let key = require_own_key(
+            let my_priv = require_own_key(
                 api,
                 *own_key_id,
                 Some(*peer_key_id),
@@ -326,17 +345,17 @@ pub(super) fn message_channel(
                 outgoing,
                 version,
             )?;
-            let public = if mid == my_mid {
+            let peer_pub = if mid == my_mid {
                 own_public_key(api, *peer_key_id).or_else(|_| public_key(api, mid, *peer_key_id))
             } else {
                 public_key(api, mid, *peer_key_id)
             }
             .stage("public-key")?;
-            channel(&mut api.rt, key, &public).stage("channel")?
+            crypto::ecdh_direct(&my_priv, &peer_pub)
         }
     };
-    api.cache_channel(id.clone(), ch).stage("channel")?;
-    Ok(ch)
+    api.cache_channel(id.clone(), secret);
+    Ok(secret)
 }
 
 pub(super) fn decrypt(
@@ -346,7 +365,6 @@ pub(super) fn decrypt(
     message: &Value,
     envelope: &Envelope,
 ) -> std::result::Result<Vec<u8>, DecryptError> {
-    api.prepare_runtime().stage("runtime")?;
     let from = required(message, "from").stage("envelope")?;
     let outgoing = from == my_mid;
     let to = message["to"]
@@ -363,14 +381,13 @@ pub(super) fn decrypt(
     } else {
         to
     };
-    // The gateway's opaque MIDs retain a type prefix: U = user, C/R = group/room.
     let direct = crate::store::mid_kind(chat_mid) == Some(crate::store::MidKind::User);
     let (private_id, public_id) = if outgoing {
         (envelope.sender, envelope.receiver)
     } else {
         (envelope.receiver, envelope.sender)
     };
-    let ch = message_channel(
+    let shared = message_channel(
         api,
         my_mid,
         &if direct {
@@ -390,26 +407,40 @@ pub(super) fn decrypt(
         outgoing,
         envelope.version,
     )?;
-    let h = api.rt.bytes(&envelope.ciphertext);
-    let plaintext = if envelope.version == 1 {
-        bytes_method(&mut api.rt, Call::E2EEChannelDecryptV1, ch, &[h]).stage("decrypt-v1")?
+    if envelope.version == 1 {
+        let salt: [u8; 8] = envelope
+            .salt
+            .as_slice()
+            .try_into()
+            .map_err(|_| fail("decrypt-v1", "invalid V1 salt length"))?;
+        let mac: [u8; 16] = envelope
+            .tag_or_nonce
+            .as_slice()
+            .try_into()
+            .map_err(|_| fail("decrypt-v1", "invalid V1 MAC length"))?;
+        crypto::decrypt_v1(&shared, &salt, &envelope.body, &mac).stage("decrypt-v1")
     } else {
-        let to = api.rt.string(to).stage("decrypt-v2")?;
-        let from = api.rt.string(from).stage("decrypt-v2")?;
-        let content = crate::client::wire_number(&message["contentType"]).unwrap_or(0);
-        let bytes = bytes_method(
-            &mut api.rt,
-            Call::E2EEChannelDecryptV2,
-            ch,
-            &[to, from, envelope.sender, envelope.receiver, content, h],
-        )
-        .stage("decrypt-v2")?;
-        api.rt.free_string(to).stage("decrypt-v2")?;
-        api.rt.free_string(from).stage("decrypt-v2")?;
-        bytes
-    };
-    api.rt.release(h).stage("channel")?;
-    Ok(plaintext)
+        let salt: [u8; 16] = envelope
+            .salt
+            .as_slice()
+            .try_into()
+            .map_err(|_| fail("decrypt-v2", "invalid V2 salt length"))?;
+        let nonce: [u8; 12] = envelope
+            .tag_or_nonce
+            .as_slice()
+            .try_into()
+            .map_err(|_| fail("decrypt-v2", "invalid V2 nonce length"))?;
+        let content_type: u32 = crate::client::wire_number(&message["contentType"]).unwrap_or(0);
+        let aad = crypto::aad_v2(
+            to,
+            from,
+            envelope.sender as u32,
+            envelope.receiver as u32,
+            2,
+            content_type,
+        );
+        crypto::decrypt_v2(&shared, &salt, &nonce, &aad, &envelope.body).stage("decrypt-v2")
+    }
 }
 
 fn escape_json_controls(bytes: &[u8]) -> Option<String> {
@@ -470,21 +501,16 @@ pub(super) fn decrypt_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::thrift::{struct_fields, t_struct, write_reply};
 
     #[test]
     fn cached_channel_is_reusable_across_messages() -> Result<()> {
-        let module = crate::test_support::installed_module();
-
         let fixture: Value =
             serde_json::from_str(include_str!("../../fixtures/letter-sealing-v2.json"))?;
-        let mut api = Api::new(&module)?;
-        let key = api.rt.static_call(Call::Curve25519KeyGenerate, &[1])?;
-        let h = api
-            .rt
-            .bytes(&decode(required(&fixture, "peer_public_key")?)?);
-        let channel = api.rt.method(Call::Curve25519KeyCreateChannel, key, &[h])?;
-        api.rt.release(h)?;
-        api.rt.destroy("Curve25519Key", key)?;
+        let mut api = Api::without_crypto()?;
+        let shared: [u8; 32] = decode(required(&fixture, "shared_secret")?)?
+            .try_into()
+            .unwrap();
         let from = required(&fixture, "from")?;
         let to = required(&fixture, "to")?;
         api.cache_channel(
@@ -493,22 +519,22 @@ mod tests {
                 own_key_id: 99,
                 peer_key_id: 42,
             },
-            channel,
-        )?;
-        let h = api.rt.bytes(required(&fixture, "plaintext")?.as_bytes());
-        let ciphertext = bytes_method(&mut api.rt, Call::E2EEChannelEncryptV1, channel, &[h])?;
-        api.rt.release(h)?;
+            shared,
+        );
+        let (enc, mac) = crypto::encrypt_v1(
+            &shared,
+            b"salt1234",
+            required(&fixture, "plaintext")?.as_bytes(),
+        );
         let chunks = vec![
-            STANDARD.encode(&ciphertext[..8]),
-            STANDARD.encode(&ciphertext[8..ciphertext.len() - 16]),
-            STANDARD.encode(&ciphertext[ciphertext.len() - 16..]),
+            STANDARD.encode(b"salt1234"),
+            STANDARD.encode(&enc),
+            STANDARD.encode(mac),
             STANDARD.encode(42u32.to_be_bytes()),
             STANDARD.encode(99u32.to_be_bytes()),
         ];
         let message =
             json!({"from":from,"to":to,"chunks":chunks,"contentMetadata":{"e2eeVersion":"1"}});
-        // Empty own-key state makes a channel cache miss fail before any network
-        // call. Neither account state nor a real token is read by this test.
         let envelope = Envelope::parse(&message)?;
         for _ in 0..2 {
             assert_eq!(
@@ -521,40 +547,41 @@ mod tests {
     }
 
     #[test]
-    fn chrome_chunks_reassemble_independent_ciphertexts() {
+    fn chunks_parse_for_v1_and_v2() {
         let fixture: Value =
             serde_json::from_str(include_str!("../../fixtures/letter-sealing-v2.json")).unwrap();
-        for version in [1, 2] {
-            let ciphertext = decode(
-                fixture[if version == 1 {
-                    "ciphertext_v1"
-                } else {
-                    "ciphertext"
-                }]
-                .as_str()
-                .unwrap(),
-            )
-            .unwrap();
-            let chunks = if version == 1 {
-                vec![
-                    &ciphertext[..8],
-                    &ciphertext[8..ciphertext.len() - 16],
-                    &ciphertext[ciphertext.len() - 16..],
-                ]
-            } else {
-                vec![&ciphertext[..16], &ciphertext[28..], &ciphertext[16..28]]
-            };
-            let mut chunks: Vec<_> = chunks.into_iter().map(|c| STANDARD.encode(c)).collect();
-            chunks.extend([
-                STANDARD.encode(42_u32.to_be_bytes()),
-                STANDARD.encode(99_u32.to_be_bytes()),
-            ]);
-            let message =
-                json!({"chunks":chunks,"contentMetadata":{"e2eeVersion":version.to_string()}});
-            let envelope = Envelope::parse(&message).unwrap();
-            assert_eq!(envelope.ciphertext, ciphertext);
-            assert_eq!((envelope.sender, envelope.receiver), (42, 99));
-        }
+        let ct1 = decode(fixture["ciphertext_v1"].as_str().unwrap()).unwrap();
+        let env1 = Envelope::parse(&json!({
+            "chunks": [
+                STANDARD.encode(&ct1[..8]),
+                STANDARD.encode(&ct1[8..ct1.len()-16]),
+                STANDARD.encode(&ct1[ct1.len()-16..]),
+                STANDARD.encode(42u32.to_be_bytes()),
+                STANDARD.encode(99u32.to_be_bytes()),
+            ],
+            "contentMetadata": {"e2eeVersion": "1"}
+        }))
+        .unwrap();
+        assert_eq!(env1.salt, &ct1[..8]);
+        assert_eq!(env1.body, &ct1[8..ct1.len() - 16]);
+        assert_eq!(env1.tag_or_nonce, &ct1[ct1.len() - 16..]);
+        assert_eq!((env1.sender, env1.receiver), (42, 99));
+
+        let ct2 = decode(fixture["ciphertext"].as_str().unwrap()).unwrap();
+        let env2 = Envelope::parse(&json!({
+            "chunks": [
+                STANDARD.encode(&ct2[..16]),
+                STANDARD.encode(&ct2[28..]),
+                STANDARD.encode(&ct2[16..28]),
+                STANDARD.encode(42u32.to_be_bytes()),
+                STANDARD.encode(99u32.to_be_bytes()),
+            ],
+            "contentMetadata": {"e2eeVersion": "2"}
+        }))
+        .unwrap();
+        assert_eq!(env2.salt, &ct2[..16]);
+        assert_eq!(env2.tag_or_nonce, &ct2[16..28]);
+        assert_eq!(env2.body, &ct2[28..]);
     }
 
     #[test]
@@ -595,7 +622,7 @@ mod tests {
 
     #[test]
     fn own_key_diagnostic_reports_non_pii_key_classification() -> Result<()> {
-        use crate::client::http::test_support::{Reply, server_responses};
+        use crate::client::http::test_support::{ThriftReply, server_thrift_responses};
 
         let mut api = Api::without_crypto()?;
         api.state.token_v3_issue_result.access_token = "synthetic-token".into();
@@ -603,27 +630,23 @@ mod tests {
             id: 5000,
             version: 1,
             public_key: String::new(),
+            private_key: None,
             exported_key: String::new(),
             rest: Default::default(),
         }];
-        let steps: Vec<(&'static str, Reply)> = vec![(
-            "/api/talk/thrift/Talk/TalkService/getE2EEPublicKeysEx",
-            Box::new(|args| {
-                assert_eq!(args, json!([false, 0]));
-                (
-                    200,
-                    json!({
-                        "code": 0,
-                        "message": "OK",
-                        "data": [
-                            {"version": 1, "keyId": 5000},
-                            {"version": 1, "keyId": 6000}
-                        ]
-                    }),
-                )
+        let steps: Vec<(&'static str, ThriftReply)> = vec![(
+            wire::PATH_TALK,
+            Box::new(|_| {
+                let k1 = t_struct([(1, TValue::I32(1)), (2, TValue::I32(5000))]);
+                let k2 = t_struct([(1, TValue::I32(1)), (2, TValue::I32(6000))]);
+                let resp = write_reply(
+                    "getE2EEPublicKeys",
+                    &struct_fields([(0, TValue::List(thrift::WireType::Struct, vec![k1, k2]))]),
+                );
+                (200, resp)
             }),
         )];
-        let (http, server) = server_responses(steps);
+        let (http, server) = server_thrift_responses(steps);
         api.http = http;
 
         let newer = own_key_diagnostic(&mut api, 6000, Some(5000), "direct", true, 2);

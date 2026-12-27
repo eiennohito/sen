@@ -81,15 +81,17 @@ pub(crate) fn pairing_stage(stage: sen::client::pairing::Stage) -> &'static str 
     match stage {
         Stage::Authenticated => SIGNED_IN,
         Stage::Preparing => PREPARING_SIGN_IN,
-        Stage::WaitingForPhone => WAITING_FOR_PHONE,
+        Stage::WaitingForPhone => WAITING_FOR_SCAN,
         Stage::SigningIn => SIGNING_IN,
     }
 }
 
 pub(crate) const SIGNED_IN: &str = "Signed in";
 pub(crate) const SIGNING_IN: &str = "Signing in…";
-pub(crate) const WAITING_FOR_PHONE: &str = "Waiting for your phone…";
-pub(crate) const PREPARING_SIGN_IN: &str = "Preparing sign-in…";
+pub(crate) const WAITING_FOR_SCAN: &str = "Waiting for scan…";
+pub(crate) const QR_SCANNED: &str = "QR code scanned. Confirm on your phone…";
+pub(crate) const WAITING_FOR_PIN: &str = "Waiting for confirmation on your phone…";
+pub(crate) const PREPARING_SIGN_IN: &str = "Generating QR code…";
 pub(crate) const CANCELLING_SIGN_IN: &str = "Cancelling sign-in…";
 
 pub fn storage_failure(reason: sen::engine::StorageFailure) -> &'static str {
@@ -108,21 +110,22 @@ pub fn storage_failure(reason: sen::engine::StorageFailure) -> &'static str {
 pub fn sign_in_failure(reason: &sen::client::error::SignInFailure) -> String {
     use sen::client::error::SignInFailure::*;
     match reason {
-        CryptoModule(path) => format!("Can't load the LINE crypto module at {}. Check LINE for Chrome or the developer override.", path.display()),
-        ExtensionMissing => "Install LINE for Chrome — this app uses its crypto module. Searched Chrome and Chromium profiles under $XDG_CONFIG_HOME (default $HOME/.config).".into(),
-        CryptoChanged { version, missing } => format!("LINE for Chrome {version} changed its crypto module (missing {missing}); this app doesn't support it yet"),
-        StateDirectory(path) => format!("State directory is not writable: {}. Grant write permission and try again.", path.display()),
-        Keyring => "Unlock your keyring (KWallet/GNOME Keyring) and try again. Ensure Secret Service is running with a default keyring.".into(),
-        Network => "Can't reach LINE. Check your network connection and try again.".into(),
-        Server => "LINE refused sign-in. Try again later.".into(),
-        Phone => "Phone approval was rejected or timed out. Start again and approve sign-in on your phone.".into(),
+        CryptoModule(path) => format!("Can't load the LINE crypto module at {}.", path.display()),
+        ExtensionMissing => "LINE for Chrome crypto module not found.".into(),
+        CryptoChanged { version, missing } => format!("Unsupported LINE for Chrome {version} crypto module (missing {missing})."),
+        StateDirectory(path) => format!("Can't write to {}. Check folder permissions.", path.display()),
+        Keyring => "Unlock your desktop keyring (KWallet or GNOME Keyring) and ensure Secret Service is running.".into(),
+        Network => "Couldn't reach LINE. Check your internet connection.".into(),
+        Server => "LINE rejected the sign-in request. Wait a moment before retrying.".into(),
+        Phone => "Approval on your phone timed out or was declined.".into(),
         Cancelled => String::new(),
-        SavedSession => "Your saved sign-in file is corrupt or unreadable. Restore a backup or sign in again.".into(),
-        SessionStoreMismatch => "Your saved sign-in uses a different credential store. Select the original credential store and try again.".into(),
-        SessionKeyMissing => "Unlock your keyring and try again. This saved sign-in needs its original keyring item; restore it if missing.".into(),
-        SessionIo => "Can't read or write your saved sign-in file. Check file permissions and storage, then try again.".into(),
-        Expired => "Sign-in expired. Sign in again.".into(),
-        Internal => "Sign-in stopped because of an internal error. See the log and try again.".into(),
+        SavedSession => "Saved session couldn't be read. Sign in to reconnect.".into(),
+        LegacyChromeSession => "Saved Chrome session is no longer supported. Local history will be migrated when you sign in.".into(),
+        SessionStoreMismatch => "Saved session uses a different credential store.".into(),
+        SessionKeyMissing => "Unlock your keyring to access the saved session, or sign in again.".into(),
+        SessionIo => "Couldn't read or write the saved session file. Check permissions and disk space.".into(),
+        Expired => "The QR code or sign-in session expired.".into(),
+        Internal => "Sign-in failed unexpectedly. Check the log for details.".into(),
     }
 }
 
@@ -132,15 +135,13 @@ pub fn sign_out_reason(reason: &sen::client::error::SignOutReason) -> String {
     use sen::client::error::SignOutReason::*;
     match reason {
         Unavailable(reason) => sign_in_failure(reason),
-        NoSession => "Sign in to connect to LINE.".into(),
-        AuthenticationFailed => "Sign-in expired. Sign in again.".into(),
+        NoSession => "Sign in with LINE on your phone to connect.".into(),
+        AuthenticationFailed => "Your session expired.".into(),
         NotAvailableUser => "This LINE account is unavailable.".into(),
-        NotAuthorizedDevice => "This device is no longer authorized. Sign in again.".into(),
-        TokenRefresh => "Your sign-in could not be renewed. Sign in again.".into(),
-        IdentityChanged => {
-            "The saved sign-in belongs to a different account. Sign in again.".into()
-        }
-        E2eeKeysOutdated => "Your encryption keys changed on your phone. Sign in again.".into(),
+        NotAuthorizedDevice => "This computer was signed out from LINE.".into(),
+        TokenRefresh => "Your session expired and couldn't be renewed.".into(),
+        IdentityChanged => "Saved session belongs to a different account.".into(),
+        E2eeKeysOutdated => "Your encryption keys changed on your phone.".into(),
     }
 }
 
@@ -152,6 +153,38 @@ mod tests {
     fn e2ee_keys_outdated_sign_out_reason_is_explicit() {
         let message = sign_out_reason(&sen::client::error::SignOutReason::E2eeKeysOutdated);
         assert!(!message.is_empty());
-        assert!(message.contains("Sign in again"));
+        assert!(message.to_ascii_lowercase().contains("encryption keys"));
+    }
+
+    #[test]
+    fn legacy_chrome_session_message_guides_migration() {
+        let message = sign_in_failure(&sen::client::error::SignInFailure::LegacyChromeSession);
+        assert!(!message.to_ascii_lowercase().contains("corrupt"));
+        assert!(message.to_ascii_lowercase().contains("sign in"));
+        assert!(message.to_ascii_lowercase().contains("migrat"));
+    }
+
+    #[test]
+    fn sign_in_failures_do_not_clash_with_button_labels() {
+        use sen::client::error::SignInFailure::*;
+        for reason in [
+            Keyring,
+            Network,
+            Server,
+            Phone,
+            SavedSession,
+            LegacyChromeSession,
+            SessionStoreMismatch,
+            SessionKeyMissing,
+            SessionIo,
+            Expired,
+            Internal,
+        ] {
+            let message = sign_in_failure(&reason);
+            assert!(
+                !message.contains("Start again"),
+                "clashing wording in {reason:?}: {message}"
+            );
+        }
     }
 }

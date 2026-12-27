@@ -159,12 +159,12 @@ fn load_sticker_packages(
 impl Client {
     pub fn logout(&mut self) -> Result<()> {
         let token = access(&self.api.state)?.to_owned();
-        self.api.call_once_timeout(
-            "/api/talk/thrift/Talk/AuthService/logoutV2",
-            &json!([]),
+        self.api.call_thrift(
+            wire::PATH_AUTH_LOGOUT,
+            "logoutZ",
+            &TStruct::new(),
             &token,
-            "",
-            0,
+            &[],
             Duration::from_secs(3),
         )?;
         Ok(())
@@ -178,13 +178,15 @@ impl Client {
     }
     pub fn open_local(
         state_path: &Path,
-        module: crate::crypto_module::CryptoModule,
+        client_version: &str,
         images: impl FnOnce(&str) -> Result<Arc<std::sync::Mutex<ImageCache>>>,
     ) -> Result<Self> {
-        let wasm = module.read()?;
-        let mut api = Api::with_runtime(module.runtime(&wasm)?, &wasm, &module.version)?;
+        let mut api = Api::new(client_version)?;
         let state: Session = serde_json::from_value(crate::credentials::load(state_path)?)
             .context(SignInFailure::SavedSession)?;
+        if state.format < 2 {
+            return Err(SignInFailure::LegacyChromeSession.into());
+        }
         api.state = state.clone();
         validate_keys(&mut api).context(SignInFailure::SavedSession)?;
         Self::from_api(state_path, images, state, api)
@@ -216,8 +218,8 @@ impl Client {
         self.api.session_path = Some(path.into());
     }
 
-    fn talk(&mut self, method: &str, args: Value) -> Result<Value> {
-        e2ee::talk(&mut self.api, method, args)
+    fn talk(&mut self, method: &str, args: &TStruct) -> Result<TValue> {
+        self.api.call_talk(method, args)
     }
 
     pub fn local_mid(&self) -> &str {
@@ -242,15 +244,22 @@ impl Client {
         Ok(profile)
     }
     pub fn latest_revision(&mut self) -> Result<i64> {
-        let v = self.talk("getLastOpRevision", json!([]))?;
-        wire_number(&v).context("missing operation revision")
+        let v = self.talk("getLastOpRevision", &TStruct::new())?;
+        v.as_i64().context("missing operation revision")
     }
     pub fn mark_read(&mut self, chat: &str, message: &str, seq: u32) -> Result<()> {
-        self.talk("sendChatChecked", json!([seq, chat, message, 0]))?;
+        self.talk(
+            "sendChatChecked",
+            &wire::args_send_chat_checked(seq, chat, message),
+        )?;
         Ok(())
     }
     pub fn read_ranges(&mut self, chat: &str) -> Result<Vec<ReadRange>> {
-        let data = self.talk("getMessageReadRange", json!([[chat], 0]))?;
+        let val = self.talk(
+            "getMessageReadRange",
+            &wire::args_get_message_read_range(&[chat.to_owned()]),
+        )?;
+        let data = wire::decode_read_range_response(&val);
         Ok(parse_read_ranges(&data)
             .into_iter()
             .filter(|range| range.reader != self.my_mid)
@@ -292,12 +301,8 @@ impl Client {
     }
 
     pub fn chats(&mut self, cursor: Option<&str>) -> Result<ChatPage> {
-        let mut request = json!({"activeOnly":true,"unreadOnly":false,
-            "messageBoxCountLimit":50,"withUnreadCount":true,"lastMessagesPerMessageBoxCount":1});
-        if let Some(cursor) = cursor {
-            request["minChatId"] = json!(cursor);
-        }
-        let response = self.talk("getMessageBoxes", json!([request, 0]))?;
+        let val = self.talk("getMessageBoxes", &wire::args_get_message_boxes(cursor, 50))?;
+        let response = wire::decode_message_boxes(&val);
         let boxes = response["messageBoxes"]
             .as_array()
             .context("missing message boxes")?;
@@ -316,16 +321,18 @@ impl Client {
     }
     pub fn chat_detail(&mut self, id: &str) -> Result<Vec<ChatInput>> {
         let info = if mid_kind(id) == Some(MidKind::User) {
-            let response = self.talk(
+            let val = self.talk(
                 "getContactsV2",
-                json!([{"targetUserMids":[id],"neededContactCalendarEvents":[]},0]),
+                &wire::args_get_contacts_v2(&[id.to_owned()]),
             )?;
+            let response = wire::decode_contacts_v2(&val);
             response["contacts"][id]["contact"].clone()
         } else {
-            let response = self.talk(
+            let val = self.talk(
                 "getChats",
-                json!([{"chatMids":[id],"withMembers":true,"withInvitees":false},0]),
+                &wire::args_get_chats(&[id.to_owned()], true, false, 0),
             )?;
+            let response = wire::decode_chats_response(&val);
             response["chats"]
                 .as_array()
                 .context("missing chats")?
@@ -408,22 +415,19 @@ impl Client {
     }
 
     pub fn contact(&mut self, mid: &str) -> Result<Option<Friend>> {
-        let response = self.talk(
+        let val = self.talk(
             "getContactsV2",
-            json!([{"targetUserMids":[mid],"neededContactCalendarEvents":[]}, 2]),
+            &wire::args_get_contacts_v2(&[mid.to_owned()]),
         )?;
+        let response = wire::decode_contacts_v2(&val);
         let contact = &response["contacts"][mid]["contact"];
         Ok(member_identity(mid, contact, &self.my_mid)
             .filter(|m| m.contact.name.is_some())
             .map(|m| m.contact))
     }
-    pub fn profile_notice(&mut self, mid: &str) -> Result<Value> {
-        self.api.call(
-            "/api/talk/thrift/Relation/RelationService/getTargetProfileNotice",
-            &json!([{"targetUserMid":mid}]),
-            "",
-            0,
-        )
+    pub fn profile_notice(&mut self, _mid: &str) -> Result<Value> {
+        // Chrome gateway's getTargetProfileNotice is not present on native PC Talk/Relation.
+        Ok(json!({}))
     }
     pub fn update_profile_attribute(
         &mut self,
@@ -431,16 +435,26 @@ impl Client {
         value: &str,
         seq: u32,
     ) -> Result<()> {
-        self.talk("updateProfileAttributes", json!([seq, {"profileAttributes": {attribute.to_string(): {"value": value, "meta": {}}}}]))?;
+        self.talk(
+            "updateProfileAttributes",
+            &wire::args_update_profile_attributes(seq, attribute as i32, value),
+        )?;
         Ok(())
     }
 
     pub fn rename_contact(&mut self, mid: &str, name: &str, seq: u32) -> Result<()> {
-        self.talk("updateContactSetting", json!([seq, mid, 2, name]))?;
+        self.talk(
+            "updateContactSetting",
+            &wire::args_update_contact_setting(seq, mid, 2, name),
+        )?;
         Ok(())
     }
     pub fn add_friend(&mut self, mid: &str, chat_mid: &str, seq: u32) -> Result<()> {
-        self.api.call("/api/talk/thrift/Relation/RelationService/addFriendByMid", &json!([{"reqSeq":seq,"userMid":mid,"tracking":{"reference":"","trackingMetaV2":{"chat":{"chatMid":chat_mid}}}}]), "", 0)?;
+        self.api.call_auth(
+            wire::PATH_RELATION,
+            "addFriendByMid",
+            &wire::args_add_friend_by_mid(seq, mid, chat_mid),
+        )?;
         Ok(())
     }
     pub fn full_chat(&mut self, mid: &str) -> Result<Value> {
@@ -450,34 +464,33 @@ impl Client {
         let mut chat = self.full_chat(mid)?;
         ensure!(chat.is_object(), "missing full chat");
         chat["notificationDisabled"] = disabled.into();
-        self.talk(
-            "updateChat",
-            json!([{"reqSeq":seq,"chat":chat,"updatedAttribute":8}]),
-        )?;
+        self.talk("updateChat", &wire::args_update_chat(seq, &chat, 8))?;
         Ok(())
     }
     pub fn leave_chat(&mut self, mid: &str, seq: u32) -> Result<()> {
-        self.talk("deleteSelfFromChat", json!([{"reqSeq":seq,"chatMid":mid}]))?;
+        self.talk(
+            "deleteSelfFromChat",
+            &wire::args_delete_self_from_chat(seq, mid),
+        )?;
         Ok(())
     }
 
     pub fn friends(&mut self) -> Result<Vec<Friend>> {
-        let ids = self.talk("getAllContactIds", json!([0]))?;
-        let ids = ids.as_array().context("missing contact IDs")?;
+        let ids_val = self.talk("getAllContactIds", &wire::args_get_all_contact_ids())?;
+        let ids: Vec<String> = ids_val
+            .as_list()
+            .context("missing contact IDs")?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
         let mut friends = Vec::new();
-        // Bound each metadata request; publish only a complete snapshot.
         for chunk in ids.chunks(100) {
-            let response = self.talk(
-                "getContactsV2",
-                json!([{
-                "targetUserMids": chunk, "neededContactCalendarEvents": []
-            }, 0]),
-            )?;
+            let val = self.talk("getContactsV2", &wire::args_get_contacts_v2(chunk))?;
+            let response = wire::decode_contacts_v2(&val);
             let contacts = response["contacts"]
                 .as_object()
                 .context("missing contacts")?;
             for id in chunk {
-                let id = id.as_str().context("invalid contact ID")?;
                 let contact = contacts.get(id).context("missing contact")?;
                 let contact = &contact["contact"];
                 if let Some(member) = member_identity(id, contact, &self.my_mid) {
@@ -485,22 +498,17 @@ impl Client {
                 }
             }
         }
-        let response = self.talk(
-            "getAllChatMids",
-            json!([{
-            "withMemberChats": true, "withInvitedChats": false
-        }, 0]),
-        )?;
-        let groups = response["memberChatMids"]
-            .as_array()
-            .context("missing group IDs")?;
+        let mids_val = self.talk("getAllChatMids", &wire::args_get_all_chat_mids())?;
+        let groups: Vec<String> = mids_val
+            .as_struct()
+            .and_then(|s| s.list_field(1))
+            .context("missing group IDs")?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
         for chunk in groups.chunks(100) {
-            let response = self.talk(
-                "getChats",
-                json!([{
-                "chatMids": chunk, "withMembers": true, "withInvitees": false
-            }, 0]),
-            )?;
+            let val = self.talk("getChats", &wire::args_get_chats(chunk, true, false, 0))?;
+            let response = wire::decode_chats_response(&val);
             let chats = response["chats"].as_array().context("missing groups")?;
             for chat in chats {
                 friends.push(Friend {
@@ -526,13 +534,21 @@ impl Client {
     }
 
     pub fn around(&mut self, chat: &str, id: &str) -> Result<(Vec<MessageInput>, bool)> {
-        let data = self.talk("getMessagesByIds", json!([[id]]))?;
+        let data = self.talk(
+            "getMessagesByIds",
+            &wire::args_get_messages_by_ids(&[id.to_owned()]),
+        )?;
         let raw = data
-            .as_array()
-            .and_then(|rows| rows.iter().find(|m| m["id"] == id))
+            .as_list()
+            .and_then(|rows| {
+                rows.iter()
+                    .filter_map(TValue::as_struct)
+                    .map(wire::decode_message)
+                    .find(|m| m["id"] == id)
+            })
             .context("original message unavailable")?;
         let original = self
-            .message(chat, raw)?
+            .message(chat, &raw)?
             .context("original message unavailable")?;
         let (mut rows, start) = self.older(
             chat,
@@ -554,15 +570,19 @@ impl Client {
             !before.is_empty() && delivered_time > 0,
             "invalid history cursor"
         );
-        let data = self.talk("getPreviousMessagesV2WithRequest", json!([{
-            "messageBoxId":chat,"endMessageId":{"deliveredTime":delivered_time.to_string(),"messageId":before},"messagesCount":50
-        },0]))?;
-        let raw = data.as_array().context("missing older messages")?;
+        let before_id: i64 = before.parse().context("invalid history cursor messageId")?;
+        let data = self.talk(
+            "getPreviousMessagesV2WithRequest",
+            &wire::args_get_previous_messages_v2(chat, delivered_time, before_id, 50),
+        )?;
+        let raw = data.as_list().context("missing older messages")?;
         let reached_beginning = raw.len() < 50;
         let messages: Vec<_> = raw
             .iter()
             .take(50)
-            .map(|m| self.message(chat, m))
+            .filter_map(TValue::as_struct)
+            .map(wire::decode_message)
+            .map(|m| self.message(chat, &m))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .flatten()
@@ -571,12 +591,17 @@ impl Client {
         Ok((messages, reached_beginning))
     }
     pub fn refresh_messages(&mut self, chat_mid: &str) -> Result<Vec<MessageInput>> {
-        let data = self.talk("getRecentMessagesV2", json!([chat_mid, 50]))?;
-        let messages = data.as_array().context("missing recent messages")?;
+        let data = self.talk(
+            "getRecentMessagesV2",
+            &wire::args_get_recent_messages_v2(chat_mid, 50),
+        )?;
+        let messages = data.as_list().context("missing recent messages")?;
         let mut messages: Vec<_> = messages
             .iter()
             .take(50)
-            .map(|m| self.message(chat_mid, m))
+            .filter_map(TValue::as_struct)
+            .map(wire::decode_message)
+            .map(|m| self.message(chat_mid, &m))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .flatten()
@@ -704,7 +729,10 @@ impl Client {
 
     fn media_access(&mut self) -> Result<&str> {
         if self.obs_access.is_none() {
-            let result = self.talk("acquireEncryptedAccessToken", json!([2]))?;
+            let result = self.talk(
+                "acquireEncryptedAccessToken",
+                &wire::args_acquire_encrypted_access_token(2),
+            )?;
             let token = result
                 .as_str()
                 .context("invalid media access response")?
@@ -750,9 +778,9 @@ impl Client {
     /// Setting confirmed live; cancellation follows the extension source.
     pub fn react(&mut self, id: &str, kind: Option<u32>, seq: u32) -> Result<()> {
         if let Some(kind) = kind {
-            self.talk("react", json!([{"reqSeq":seq,"messageId":id,"reactionType":{"predefinedReactionType":kind}}]))?;
+            self.talk("react", &wire::args_react(seq, id, kind)?)?;
         } else {
-            self.talk("cancelReaction", json!([{"reqSeq":seq,"messageId":id}]))?;
+            self.talk("cancelReaction", &wire::args_cancel_reaction(seq, id)?)?;
         }
         Ok(())
     }
@@ -769,10 +797,14 @@ impl Client {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis() as i64;
-        let mut args = json!([seq, {"from":self.my_mid,"to":to,"toType":match mid_kind(to) {Some(MidKind::Group)=>2,Some(MidKind::Room)=>1,_=>0},"id":format!("{now:015}"),"createdTime":now,"sessionId":0,"contentType":7,"contentMetadata":{"STKPKGID":pkg,"STKID":id,"STKVER":ver.as_deref().unwrap_or("1")},"hasContent":true}]);
-        attach_reply(&mut args[1], reply);
-        let result = self.talk("sendMessage", args)?;
-        self.confirmation(to, &result)
+        let mut message = json!({"from":self.my_mid,"to":to,"toType":match mid_kind(to) {Some(MidKind::Group)=>2,Some(MidKind::Room)=>1,_=>0},"id":format!("{now:015}"),"createdTime":now,"sessionId":0,"contentType":7,"contentMetadata":{"STKPKGID":pkg,"STKID":id,"STKVER":ver.as_deref().unwrap_or("1")},"hasContent":true});
+        attach_reply(&mut message, reply);
+        let result = self.talk("sendMessage", &wire::args_send_message(seq, &message, None))?;
+        let raw = result
+            .as_struct()
+            .map(wire::decode_message)
+            .unwrap_or_else(|| json!({}));
+        self.confirmation(to, &raw)
     }
     pub fn create_chat(
         &mut self,
@@ -780,17 +812,22 @@ impl Client {
         targets: &[String],
         seq: u32,
     ) -> Result<crate::store::ChatInput> {
-        let targets = targets
+        let targets: Vec<String> = targets
             .iter()
             .filter(|id| *id != &self.my_mid)
-            .collect::<Vec<_>>();
+            .cloned()
+            .collect();
         let result = self.talk(
             "createChat",
-            json!([{"reqSeq":seq,"type":0,"name":name.trim(),"targetUserMids":targets}]),
+            &wire::args_create_chat(seq, name.trim(), &targets),
         )?;
-        let chat = &result["chat"];
+        let chat = result
+            .as_struct()
+            .and_then(|s| s.struct_field(1))
+            .map(wire::decode_chat)
+            .unwrap_or_else(|| json!({}));
         Ok(crate::store::ChatInput {
-            id: crate::store::ChatId(required(chat, "chatMid")?.into()),
+            id: crate::store::ChatId(required(&chat, "chatMid")?.into()),
             title: chat["chatName"].as_str().unwrap_or(name).into(),
             is_group: true,
             member_count: Some(targets.len() as u32 + 1),
@@ -809,16 +846,20 @@ impl Client {
             .to_owned();
         let language = sticker_language(sys_locale::get_locale().as_deref());
         load_sticker_packages(&language, &country, |args| {
-            self.api.call(
-                "/api/shop/thrift/ShopService/ShopService/getOwnedProductSummaries",
-                &args,
-                "",
-                0,
-            )
+            let offset = args[1].as_u64().unwrap_or(0) as i32;
+            let limit = args[2].as_u64().unwrap_or(1000) as i32;
+            let lang = args[3]["language"].as_str().unwrap_or("en");
+            let ctry = args[3]["country"].as_str().unwrap_or("US");
+            let val = self.api.call_auth(
+                wire::PATH_SHOP,
+                "getOwnedProductSummaries",
+                &wire::args_get_owned_product_summaries(offset, limit, lang, ctry),
+            )?;
+            Ok(wire::decode_product_summaries(&val))
         })
     }
     pub fn unsend(&mut self, id: &str, seq: u32) -> Result<()> {
-        self.talk("unsendMessage", json!([seq, id]))?;
+        self.talk("unsendMessage", &wire::args_unsend_message(seq, id))?;
         Ok(())
     }
     /// The desktop persists this request identity before calling the network.
@@ -844,7 +885,7 @@ impl Client {
         reply: Option<&crate::store::ReplyReference>,
     ) -> Result<MessageInput> {
         let send = |client: &mut Self| -> Result<Value> {
-            let mut message = client.encrypted_payload(to, content_type, payload)?;
+            let (mut message, raw_chunks) = client.encrypted_payload(to, content_type, payload)?;
             if content_type != 0 {
                 ensure!(
                     message["contentMetadata"]["e2eeVersion"] == "2",
@@ -855,7 +896,14 @@ impl Client {
                 message["contentMetadata"][key] = value.clone();
             }
             attach_reply(&mut message, reply);
-            client.talk("sendMessage", json!([seq, message]))
+            let res = client.talk(
+                "sendMessage",
+                &wire::args_send_message(seq, &message, Some(&raw_chunks)),
+            )?;
+            Ok(res
+                .as_struct()
+                .map(wire::decode_message)
+                .unwrap_or_else(|| json!({})))
         };
         let result = match send(self) {
             Err(error) if super::error::classify(&error).key_rotated() => send(self),
@@ -864,8 +912,12 @@ impl Client {
         self.confirmation(to, &result)
     }
 
-    fn encrypted_payload(&mut self, to: &str, content_type: u64, payload: &Value) -> Result<Value> {
-        self.api.prepare_runtime()?;
+    fn encrypted_payload(
+        &mut self,
+        to: &str,
+        content_type: u64,
+        payload: &Value,
+    ) -> Result<(Value, Vec<Vec<u8>>)> {
         let sender_id = self
             .api
             .state
@@ -874,29 +926,45 @@ impl Client {
             .map(|key| key.id)
             .max()
             .context("missing own key")?;
-        let (receiver_id, version) = if mid_kind(to) == Some(MidKind::User) {
-            let negotiation = self.talk("negotiateE2EEPublicKey", json!([to]))?;
-            ensure!(
-                negotiation["allowedTypes"]
-                    .as_array()
-                    .is_some_and(|v| v.contains(&json!(content_type))),
-                "recipient does not support this encrypted content"
-            );
-            let public = &negotiation["publicKey"];
-            let id = public["keyId"].as_u64().context("missing peer key ID")?;
-            (id, negotiation["specVersion"].as_u64().unwrap_or(2))
+        let is_direct = mid_kind(to) == Some(MidKind::User);
+        let (receiver_id, version) = if is_direct {
+            let neg_val = self.talk(
+                "negotiateE2EEPublicKey",
+                &wire::args_negotiate_e2ee_public_key(to),
+            )?;
+            let neg = neg_val
+                .as_struct()
+                .context("invalid E2EENegotiationResult")?;
+            let allowed = neg
+                .list_field(1)
+                .is_some_and(|v| v.iter().any(|x| x.as_i32() == Some(content_type as i32)));
+            ensure!(allowed, "recipient does not support this encrypted content");
+            let id = neg
+                .struct_field(2)
+                .and_then(|p| p.i32_field(2))
+                .map(|k| u64::from(k as u32))
+                .context("missing peer key ID")?;
+            let ver = neg.i32_field(3).unwrap_or(2) as u64;
+            (id, ver)
         } else {
-            let shared = self.talk("getLastE2EEGroupSharedKey", json!([1, to]))?;
-            let id = shared["groupKeyId"]
-                .as_u64()
+            let shared_val = self.talk(
+                "getLastE2EEGroupSharedKey",
+                &wire::args_get_last_e2ee_group_shared_key(2, to),
+            )?;
+            let shared = shared_val
+                .as_struct()
+                .context("invalid E2EEGroupSharedKey")?;
+            let id = shared
+                .i32_field(2)
+                .map(|k| u64::from(k as u32))
                 .context("missing group key ID")?;
-            let version = shared["specVersion"].as_u64().unwrap_or(2);
-            (id, version)
+            let ver = shared.i32_field(9).unwrap_or(2) as u64;
+            (id, ver)
         };
-        let ch = e2ee::message_channel(
+        let shared = e2ee::message_channel(
             &mut self.api,
             &self.my_mid,
-            &if mid_kind(to) == Some(MidKind::User) {
+            &if is_direct {
                 e2ee::Channel::Direct {
                     mid: to.into(),
                     own_key_id: sender_id,
@@ -914,43 +982,53 @@ impl Client {
             version,
         )
         .map_err(|err| err.error)?;
-        let h = self.api.rt.bytes(&serde_json::to_vec(payload)?);
-        let encrypted = if version == 1 {
-            bytes_method(&mut self.api.rt, Call::E2EEChannelEncryptV1, ch, &[h])?
+        let plaintext = serde_json::to_vec(payload)?;
+        let sender_bytes = u32::try_from(sender_id)?.to_be_bytes().to_vec();
+        let receiver_bytes = u32::try_from(receiver_id)?.to_be_bytes().to_vec();
+        let raw_chunks = if version == 1 {
+            let mut salt = [0u8; 8];
+            crate::fill_random(&mut salt)?;
+            let (enc, mac) = crypto::encrypt_v1(&shared, &salt, &plaintext);
+            vec![
+                salt.to_vec(),
+                enc,
+                mac.to_vec(),
+                sender_bytes,
+                receiver_bytes,
+            ]
         } else {
             ensure!(version == 2, "unsupported encryption version");
-            let dest = self.api.rt.string(to)?;
-            let from = self.api.rt.string(&self.my_mid)?;
+            let mut salt = [0u8; 16];
+            crate::fill_random(&mut salt)?;
             self.sequence = self.sequence.checked_add(1).context("sequence exhausted")?;
-            let bytes = bytes_method(
-                &mut self.api.rt,
-                Call::E2EEChannelEncryptV2,
-                ch,
-                &[
-                    dest,
-                    from,
-                    sender_id,
-                    receiver_id,
-                    content_type,
-                    self.sequence,
-                    h,
-                ],
-            )?;
-            self.api.rt.free_string(dest)?;
-            self.api.rt.free_string(from)?;
-            bytes
+            let mut nonce = [0u8; 12];
+            nonce[..8].copy_from_slice(&self.sequence.to_be_bytes());
+            crate::fill_random(&mut nonce[8..])?;
+            let aad = crypto::aad_v2(
+                to,
+                &self.my_mid,
+                u32::try_from(sender_id)?,
+                u32::try_from(receiver_id)?,
+                2,
+                u32::try_from(content_type)?,
+            );
+            let ct = crypto::encrypt_v2(&shared, &salt, &nonce, &aad, &plaintext)?;
+            vec![
+                salt.to_vec(),
+                ct,
+                nonce.to_vec(),
+                sender_bytes,
+                receiver_bytes,
+            ]
         };
-        self.api.rt.release(h)?;
-        let chunks = pack_chunks(&encrypted, version, sender_id, receiver_id)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)?
             .as_millis()
             .to_string();
-        Ok(
-            json!({"to":to,"from":self.my_mid,"toType":match mid_kind(to) {Some(MidKind::Group)=>2,Some(MidKind::Room)=>1,_=>0},
+        let msg = json!({"to":to,"from":self.my_mid,"toType":match mid_kind(to) {Some(MidKind::Group)=>2,Some(MidKind::Room)=>1,_=>0},
             "createdTime":now,"sessionId":0,"contentType":content_type,"hasContent":content_type != 0,
-            "contentMetadata":{"e2eeVersion":version.to_string()},"chunks":chunks}),
-        )
+            "contentMetadata":{"e2eeVersion":version.to_string()}});
+        Ok((msg, raw_chunks))
     }
 }
 
@@ -1026,24 +1104,6 @@ fn sort_messages(messages: &mut [MessageInput]) {
     });
 }
 
-fn pack_chunks(bytes: &[u8], version: u64, sender: u64, receiver: u64) -> Result<Vec<String>> {
-    let chunks = if version == 1 {
-        ensure!(bytes.len() >= 40, "short V1 ciphertext");
-        [
-            &bytes[..8],
-            &bytes[8..bytes.len() - 16],
-            &bytes[bytes.len() - 16..],
-        ]
-    } else {
-        ensure!(bytes.len() >= 44, "short V2 ciphertext");
-        [&bytes[..16], &bytes[28..], &bytes[16..28]]
-    };
-    let mut result: Vec<_> = chunks.iter().map(|v| STANDARD.encode(v)).collect();
-    result.push(STANDARD.encode(u32::try_from(sender)?.to_be_bytes()));
-    result.push(STANDARD.encode(u32::try_from(receiver)?.to_be_bytes()));
-    Ok(result)
-}
-
 pub fn reaction_kind(value: &Value) -> Option<ReactionKind> {
     if let Some(id) = wire_number(&value["predefinedReactionType"]) {
         Some(ReactionKind::Predefined(id))
@@ -1104,11 +1164,12 @@ fn parse_read_ranges(data: &Value) -> Vec<ReadRange> {
     ranges
 }
 
-fn load_chat(chat: &str, mut talk: impl FnMut(&str, Value) -> Result<Value>) -> Result<Value> {
-    let response = talk(
+fn load_chat(chat: &str, mut talk: impl FnMut(&str, &TStruct) -> Result<TValue>) -> Result<Value> {
+    let val = talk(
         "getChats",
-        json!([{"chatMids":[chat],"withMembers":true,"withInvitees":true},1]),
+        &wire::args_get_chats(&[chat.to_owned()], true, true, 1),
     )?;
+    let response = wire::decode_chats_response(&val);
     response["chats"]
         .as_array()
         .and_then(|c| c.first())
@@ -1119,7 +1180,7 @@ fn load_chat(chat: &str, mut talk: impl FnMut(&str, Value) -> Result<Value>) -> 
 fn load_members(
     chat: &str,
     my_mid: &str,
-    mut talk: impl FnMut(&str, Value) -> Result<Value>,
+    mut talk: impl FnMut(&str, &TStruct) -> Result<TValue>,
 ) -> Result<Vec<Member>> {
     ensure!(mid_kind(chat) != Some(MidKind::User), "not a group or room");
     let full = load_chat(chat, &mut talk)?;
@@ -1136,10 +1197,8 @@ fn load_members(
     }
     let mut contacts = HashMap::new();
     for chunk in ids.chunks(100) {
-        let response = talk(
-            "getContactsV2",
-            json!([{"targetUserMids":chunk,"neededContactCalendarEvents":[]},0]),
-        )?;
+        let val = talk("getContactsV2", &wire::args_get_contacts_v2(chunk))?;
+        let response = wire::decode_contacts_v2(&val);
         ensure!(response["contacts"].is_object(), "missing contacts");
         for id in chunk {
             contacts.insert(id.clone(), response["contacts"][id]["contact"].clone());

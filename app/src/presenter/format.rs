@@ -37,7 +37,7 @@ pub(crate) fn install(ui: &AppWindow) {
     });
     auth.on_status_text(|pin, stage, busy, phase| {
         if !pin.is_empty() {
-            format!("Enter {pin} on your phone").into()
+            text::WAITING_FOR_PIN.into()
         } else if busy && stage.is_empty() {
             text::PREPARING_SIGN_IN.into()
         } else if busy || phase == AuthPhase::SignedIn {

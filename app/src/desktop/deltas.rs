@@ -215,15 +215,21 @@ impl Desktop {
                         g.set_auth_stage(text::pairing_stage(*stage).into());
                         if matches!(stage, sen::client::pairing::Stage::SigningIn) {
                             g.set_auth_pin("".into());
+                            g.set_auth_qr(slint::Image::default());
                         }
                     }
                     PairEvent::Qr(p) => {
-                        g.set_auth_stage(text::WAITING_FOR_PHONE.into());
+                        g.set_auth_stage(text::WAITING_FOR_SCAN.into());
+                        g.set_auth_pin("".into());
                         g.set_auth_prerequisite_missing(false);
                         g.set_auth_qr(slint::Image::load_from_path(p).unwrap_or_default());
                     }
-                    PairEvent::Pin(pin) => g.set_auth_pin(pin.into()),
-                    PairEvent::Scanned => g.set_auth_stage(text::WAITING_FOR_PHONE.into()),
+                    PairEvent::Pin(pin) => {
+                        g.set_auth_pin(pin.into());
+                        g.set_auth_qr(slint::Image::default());
+                        g.set_auth_stage(text::WAITING_FOR_PIN.into());
+                    }
+                    PairEvent::Scanned => g.set_auth_stage(text::QR_SCANNED.into()),
                 }
             }
             Delta::PairFailed { reason } => {

@@ -23,7 +23,7 @@ export component ConnectionNotice inherits Rectangle {
     out property <bool> has-focus: notice-focus.has-focus || root.action-focused;
     property <bool> action-focused;
     height: ShellState.connection-notice-height;
-    property <string> status: ShellState.signed-out ? AuthState.session-cause : ShellState.fatal ? "Something went wrong — restart" : "Offline. Reconnecting…";
+    property <string> status: ShellState.signed-out ? (AuthState.session-cause != "" ? AuthState.session-cause : "Signed out.") : ShellState.fatal ? "Something went wrong. Restart 閃." : "Offline. Reconnecting…";
     surface := Rectangle {
         visible: ShellState.connection-feedback-visible;
         background: Tokens.warning-surface;

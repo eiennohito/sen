@@ -1,5 +1,6 @@
 //! Transactional, worker-owned SQLite source of truth. No client or UI dependencies.
 //! Withdrawal tombstones survive missing messages; server IDs are canonical decimals.
+pub mod chrome_migrate;
 mod messages;
 mod queries;
 #[cfg(test)]

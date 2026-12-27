@@ -70,36 +70,47 @@ fn sticker_language_matches_extension_supported_locales_and_fallback() {
 #[test]
 fn online_profile_keeps_region_from_get_profile() -> Result<()> {
     use super::test_client::client;
-    use crate::client::http::test_support::server_responses;
+    use crate::client::http::test_support::server_thrift_responses;
+    use crate::client::thrift::{WireType, struct_fields, t_str, t_struct, write_reply};
     let api = Api::without_crypto()?;
     let (mut client, root) = client(api);
-    let (transport, server) = server_responses(vec![
+    let (transport, server) = server_thrift_responses(vec![
         (
-            "/api/talk/thrift/Talk/TalkService/getProfile",
-            Box::new(|args| {
-                assert_eq!(args, json!([0]));
+            wire::PATH_TALK,
+            Box::new(|_| {
+                let profile = t_struct([
+                    (1, t_str("u00000000000000000000000000000001")),
+                    (20, t_str("Fixture")),
+                    (12, t_str("TW")),
+                ]);
                 (
                     200,
-                    json!({"message":"OK","data":{"mid":"U00000000000000000000000000000001","displayName":"Fixture","regionCode":"TW"}}),
+                    write_reply("getProfile", &struct_fields([(0, profile)])),
                 )
             }),
         ),
         (
-            "/api/talk/thrift/Talk/TalkService/getContactsV2",
-            Box::new(|args| {
-                assert_eq!(
-                    args,
-                    json!([{"targetUserMids":["U00000000000000000000000000000009"],"neededContactCalendarEvents":[]},2])
-                );
+            wire::PATH_TALK,
+            Box::new(|_| {
+                let contacts = t_struct([(
+                    1,
+                    TValue::Map(
+                        WireType::Binary,
+                        WireType::Struct,
+                        vec![(
+                            t_str("u00000000000000000000000000000009"),
+                            t_struct([(3, t_struct([(22, t_str("Contact"))]))]),
+                        )],
+                    ),
+                )]);
                 (
                     200,
-                    json!({"message":"OK","data":{"contacts":{"U00000000000000000000000000000009":{"contact":{"displayName":"Contact"}}}}}),
+                    write_reply("getContactsV2", &struct_fields([(0, contacts)])),
                 )
             }),
         ),
     ]);
     client.api.http = transport;
-    // Stop before credential persistence; this fixture never accesses a keyring.
     client.api.session_path = None;
     assert_eq!(
         client.online_profile().unwrap_err().to_string(),
@@ -110,7 +121,7 @@ fn online_profile_keeps_region_from_get_profile() -> Result<()> {
     assert_eq!(saved["profile"]["regionCode"], "TW");
     assert_eq!(
         client
-            .contact("U00000000000000000000000000000009")?
+            .contact("u00000000000000000000000000000009")?
             .unwrap()
             .name
             .as_deref(),

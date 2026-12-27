@@ -124,7 +124,11 @@ impl FakeBackend {
     }
     pub fn open(&self) -> anyhow::Result<Self> {
         if let Some(reason) = self.state.lock().unwrap().open_failure.clone()
-            && !matches!(reason, crate::client::error::SignInFailure::SavedSession)
+            && !matches!(
+                reason,
+                crate::client::error::SignInFailure::SavedSession
+                    | crate::client::error::SignInFailure::LegacyChromeSession
+            )
         {
             return Err(Failure::SignedOut(SignOutReason::Unavailable(reason)).into());
         }

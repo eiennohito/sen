@@ -226,7 +226,7 @@ fn shared_http_preserves_asset_hosts_paths_headers_and_no_redirects() {
         assert!(!lower.contains("content-type:"));
         if headers.contains("/r/talk/") {
             assert!(lower.contains("x-line-access: synthetic\r\n"));
-            assert!(lower.contains("x-line-application: chromeos\t9.8.7\tchrome_os\t"));
+            assert!(lower.contains("x-line-application: desktopmac\t9.8.7\tmac\t13.0.0"));
             assert!(lower.contains("x-talk-meta:"));
         } else {
             assert!(!lower.contains("x-line-"));

@@ -82,23 +82,24 @@ pub(crate) fn read_request(stream: &mut BufReader<TcpStream>) -> bool {
     assert_eq!(body, b"{}");
     true
 }
-pub(crate) type Reply = Box<dyn FnOnce(serde_json::Value) -> (u16, serde_json::Value) + Send>;
-pub(crate) fn server_responses(
-    steps: Vec<(&'static str, Reply)>,
+
+pub(crate) type ThriftReply = Box<dyn FnOnce(&[u8]) -> (u16, Vec<u8>) + Send>;
+pub(crate) fn server_thrift_responses(
+    steps: Vec<(&'static str, ThriftReply)>,
 ) -> (Transport, thread::JoinHandle<()>) {
     local_server(move |listener| {
         for (path, reply) in steps {
             let mut socket = BufReader::new(accept(&listener));
             let (request, body) = request(&mut socket).unwrap();
             assert_eq!(request, format!("POST {path} HTTP/1.1"));
-            let (status, data) = reply(serde_json::from_slice(&body).unwrap());
-            let body = data.to_string();
+            let (status, resp) = reply(&body);
             write!(
                 socket.get_mut(),
-                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/x-thrift\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                resp.len()
             )
             .unwrap();
+            socket.get_mut().write_all(&resp).unwrap();
         }
     })
 }

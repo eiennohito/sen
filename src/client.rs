@@ -1,5 +1,6 @@
-//! Shared client protocol against the same endpoints as LINE Chrome.
-//! Rust owns protocol/state/WASM, all HTTPS (RPC, SSE, media) and QR encoding.
+//! Native PC LEGY Thrift client protocol (`DESKTOPMAC`).
+//! Pure-Rust X25519 / Letter Sealing V1 & V2, Apache Thrift Compact, LEGY encryption, and QR encoding.
+pub mod crypto;
 pub mod desktop;
 mod e2ee;
 pub mod emoji_font;
@@ -7,16 +8,21 @@ pub mod error;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod http;
+pub mod legy;
 pub mod operation;
 pub mod pairing;
 mod qr;
+pub mod thrift;
+pub mod wire;
 
+use crate::client::thrift::{Reply, TStruct, TStructExt, TValue};
+#[cfg(feature = "harness")]
 use crate::runtime::{Call, Runtime};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use error::RpcError;
-
 use serde_json::{Value, json};
+#[cfg(feature = "harness")]
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -26,8 +32,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const BASE: &str = "https://line-chrome-gw.line-apps.com";
-const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+const BASE: &str = legy::LEGY_HOST;
+pub const DEFAULT_CLIENT_VERSION: &str = "26.2.0";
+
+pub(crate) fn application_header(version: &str) -> String {
+    format!("DESKTOPMAC\t{version}\tMAC\t13.0.0")
+}
 
 pub(crate) fn private_write(path: &Path, data: &[u8]) -> Result<()> {
     let parent = path
@@ -100,6 +110,9 @@ struct SessionKey {
     #[serde(default)]
     version: u32,
     public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
+    #[serde(default)]
     exported_key: String,
     #[serde(flatten)]
     rest: serde_json::Map<String, Value>,
@@ -120,85 +133,20 @@ pub(crate) fn private_directory(path: &Path) -> Result<()> {
 }
 
 pub(crate) struct Api {
-    #[cfg(not(test))]
-    rt: Runtime,
-    #[cfg(test)]
-    rt: crate::test_support::TestRuntime,
-    wasm: Vec<u8>,
-    http: http::Transport,
+    pub(in crate::client) http: http::Transport,
+    pub(in crate::client) legy: legy::LegyCipher,
     key_cache: std::collections::HashMap<String, Value>,
-    channels: std::collections::HashMap<e2ee::Channel, (u32, u64)>,
+    channels: std::collections::HashMap<e2ee::Channel, ([u8; 32], u64)>,
     channel_tick: u64,
     state: Session,
     session_path: Option<PathBuf>,
     stream_access: std::sync::Arc<std::sync::RwLock<String>>,
-    signing_key: Option<(String, SigningKey)>,
-    own_keys: std::collections::HashMap<u64, u32>,
 }
 impl Api {
-    fn signature(&mut self, path: &str, body: &str, access: &str) -> Result<String> {
-        #[cfg(test)]
-        if self.rt.0.is_none() {
-            return Ok(String::new());
-        }
-        self.prepare_runtime()?;
-        if self
-            .signing_key
-            .as_ref()
-            .is_none_or(|(token, _)| token != access)
-        {
-            let key = signing_key(&mut self.rt, access, &self.http.client_version)?;
-            if let Some((_, old)) = self.signing_key.replace((access.into(), key)) {
-                old.destroy(&mut self.rt)?;
-            }
-        }
-        sign(
-            &mut self.rt,
-            &self.signing_key.as_ref().expect("prepared signing key").1,
-            path,
-            body,
-        )
-    }
-    fn prepare_runtime(&mut self) -> Result<()> {
-        if self.rt.is_poisoned() {
-            self.rt
-                .reinitialize(&self.wasm, &self.http.client_version)?;
-            self.channels.clear();
-            self.own_keys.clear();
-            self.signing_key = None;
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn new(module: &crate::crypto_module::CryptoModule) -> Result<Self> {
-        Self::with_runtime(
-            Runtime::from_module(crate::test_support::compiled_module(), &module.version)?,
-            &module.read()?,
-            &module.version,
-        )
-    }
-    fn with_runtime(rt: Runtime, wasm: &[u8], client_version: &str) -> Result<Self> {
-        #[cfg(test)]
-        let rt = rt.into();
-        Self::build(rt, wasm, client_version)
-    }
-    #[cfg(test)]
-    fn without_crypto() -> Result<Self> {
-        Self::build(Default::default(), &[], "9.8.7")
-    }
-    fn build(
-        #[cfg(not(test))] rt: Runtime,
-        #[cfg(test)] rt: crate::test_support::TestRuntime,
-        wasm: &[u8],
-        client_version: &str,
-    ) -> Result<Self> {
+    pub(crate) fn new(client_version: &str) -> Result<Self> {
         Ok(Self {
-            rt,
-            wasm: wasm.to_vec(),
             http: http::Transport::new(client_version)?,
-            signing_key: None,
-            own_keys: Default::default(),
+            legy: legy::LegyCipher::new()?,
             key_cache: Default::default(),
             channels: Default::default(),
             channel_tick: 0,
@@ -207,127 +155,144 @@ impl Api {
             stream_access: Default::default(),
         })
     }
-    fn cached_channel(&mut self, key: &e2ee::Channel) -> Option<u32> {
+    #[cfg(test)]
+    fn without_crypto() -> Result<Self> {
+        Self::new(DEFAULT_CLIENT_VERSION)
+    }
+    fn cached_channel(&mut self, key: &e2ee::Channel) -> Option<[u8; 32]> {
         self.channel_tick += 1;
         let entry = self.channels.get_mut(key)?;
         entry.1 = self.channel_tick;
         Some(entry.0)
     }
-    fn cache_channel(&mut self, key: e2ee::Channel, channel: u32) -> Result<()> {
+    fn cache_channel(&mut self, key: e2ee::Channel, secret: [u8; 32]) {
         const MAX_CHANNELS: usize = 64;
-        if self.channels.len() >= MAX_CHANNELS {
-            let oldest = self
+        if self.channels.len() >= MAX_CHANNELS
+            && let Some(oldest) = self
                 .channels
                 .iter()
                 .min_by_key(|(_, (_, tick))| tick)
                 .map(|(key, _)| key.clone())
-                .context("oldest channel")?;
-            let (pointer, _) = self.channels.remove(&oldest).context("cached channel")?;
-            self.rt.destroy("E2EEChannel", pointer)?;
+        {
+            self.channels.remove(&oldest);
         }
         self.channel_tick += 1;
-        self.channels.insert(key, (channel, self.channel_tick));
-        Ok(())
+        self.channels.insert(key, (secret, self.channel_tick));
     }
-    fn call_once(
+
+    pub(crate) fn call_thrift(
         &mut self,
         path: &str,
-        args: &Value,
-        access: &str,
-        session: &str,
-        poll_seconds: u64,
-    ) -> Result<Value> {
-        self.call_once_timeout(
-            path,
-            args,
-            access,
-            session,
-            poll_seconds,
-            Duration::from_secs(if poll_seconds > 0 {
-                poll_seconds + 10
-            } else {
-                30
-            }),
-        )
-    }
-    fn call_once_timeout(
-        &mut self,
-        path: &str,
-        args: &Value,
-        access: &str,
-        session: &str,
-        poll_seconds: u64,
+        method: &str,
+        args: &TStruct,
+        access_token: &str,
+        extra_headers: &[(&str, &str)],
         timeout: Duration,
-    ) -> Result<Value> {
-        let body = serde_json::to_string(args)?;
-        let signature = self.signature(path, &body, access)?;
-        let mut headers = vec![
-            ("Content-Type", "application/json"),
-            ("User-Agent", UA),
-            ("x-line-chrome-version", self.http.client_version.as_str()),
-            ("x-lal", "en_US"),
-            ("x-hmac", signature.as_str()),
-        ];
-        let cookie = format!("lct={access}");
-        if !access.is_empty() {
-            headers.extend([("x-line-access", access), ("Cookie", cookie.as_str())]);
+    ) -> Result<TValue> {
+        let payload = thrift::write_call(method, args);
+        let (http_status, resp_headers, body) =
+            if legy::uses_encrypted_transport(path, access_token) {
+                let wrapped = self.legy.encrypt_request(path, access_token, &payload);
+                let outer_headers = [
+                    ("x-line-application", self.http.application.as_str()),
+                    ("x-le", "7"),
+                    ("x-lap", legy::LEGY_LAP),
+                    ("x-lpv", "1"),
+                    ("x-lcs", self.legy.x_lcs()),
+                    ("user-agent", self.http.user_agent.as_str()),
+                    ("content-type", "application/x-thrift"),
+                    ("x-lal", "en_US"),
+                    ("x-lhm", "POST"),
+                    ("accept", "*/*"),
+                ];
+                let (status, outer_resp_headers, resp_bytes) = self.http.request_bytes(
+                    &self.http.enc_url,
+                    bytes::Bytes::from(wrapped),
+                    &outer_headers,
+                    timeout,
+                )?;
+                let (inner_headers, inner_body) = self.legy.decrypt_response(&resp_bytes)?;
+                let mut merged = outer_resp_headers;
+                for (k, v) in inner_headers {
+                    if let (Ok(name), Ok(val)) = (
+                        hyper::header::HeaderName::from_bytes(k.as_bytes()),
+                        hyper::header::HeaderValue::from_str(&v),
+                    ) {
+                        merged.insert(name, val);
+                    }
+                }
+                let inner_status = merged
+                    .get("x-lc")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .filter(|&c| c != 200)
+                    .unwrap_or(status);
+                (inner_status, merged, inner_body)
+            } else {
+                let mut headers = vec![
+                    ("content-type", "application/x-thrift"),
+                    ("accept", "application/x-thrift"),
+                    ("x-line-application", self.http.application.as_str()),
+                    ("user-agent", self.http.user_agent.as_str()),
+                    ("x-lal", "en_US"),
+                    ("x-lpv", "1"),
+                    ("x-lhm", "POST"),
+                ];
+                if !access_token.is_empty() {
+                    headers.push(("x-line-access", legy::resolve_access_token(access_token)));
+                }
+                headers.extend_from_slice(extra_headers);
+                self.http
+                    .request_bytes(path, bytes::Bytes::from(payload), &headers, timeout)?
+            };
+
+        if let Some(next_token) = resp_headers
+            .get("x-line-next-access")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            && next_token != self.state.token_v3_issue_result.access_token
+        {
+            self.state.token_v3_issue_result.access_token = next_token.to_owned();
+            if let Some(path) = &self.session_path {
+                let _ = save_state(path, &self.state);
+            }
+            *self.stream_access.write().unwrap() = next_token.to_owned();
         }
-        if !session.is_empty() {
-            headers.push(("X-Line-Session-ID", session));
-        }
-        let millis = (poll_seconds * 1000).to_string();
-        if poll_seconds > 0 {
-            headers.push(("X-LST", millis.as_str()));
-        }
-        let (http, bytes) = self.http.request(path, &body, &headers, timeout)?;
-        decode_response(path, http, &bytes)
+
+        decode_thrift_reply(path, method, http_status, &body)
     }
-    fn qr(&mut self, method: &str, args: Value, session: &str, poll_seconds: u64) -> Result<Value> {
-        let service = if poll_seconds > 0 {
-            "SecondaryQrCodeLoginPermitNoticeService"
-        } else {
-            "SecondaryQrCodeLoginService"
-        };
-        self.call_once(
-            &format!("/api/talk/thrift/LoginQrCode/{service}/{method}"),
-            &json!([args]),
-            "",
-            session,
-            poll_seconds,
-        )
-    }
-    fn profile(&mut self) -> Result<Value> {
-        self.call(
-            "/api/talk/thrift/Talk/TalkService/getProfile",
-            &json!([0]),
-            "",
-            0,
-        )
-    }
-    pub(super) fn call(
-        &mut self,
-        path: &str,
-        args: &serde_json::Value,
-        session: &str,
-        poll_seconds: u64,
-    ) -> anyhow::Result<serde_json::Value> {
+
+    pub(crate) fn call_auth(&mut self, path: &str, method: &str, args: &TStruct) -> Result<TValue> {
         let token = access(&self.state)
             .map_err(|_| error::Failure::SignedOut(error::SignOutReason::NoSession))?
             .to_owned();
-        let result = self.call_once(path, args, &token, session, poll_seconds);
+        let result = self.call_thrift(path, method, args, &token, &[], Duration::from_secs(30));
         if !error::needs_refresh(&result) {
             return result;
         }
         self.refresh_session()?;
         let token = access(&self.state)?.to_owned();
-        let result = self.call_once(path, args, &token, session, poll_seconds);
+        let result = self.call_thrift(path, method, args, &token, &[], Duration::from_secs(30));
         if error::needs_refresh(&result) {
             Err(error::Failure::SignedOut(error::SignOutReason::TokenRefresh).into())
         } else {
             result
         }
     }
-    pub(super) fn refresh_session(&mut self) -> anyhow::Result<()> {
+
+    pub(crate) fn call_talk(&mut self, method: &str, args: &TStruct) -> Result<TValue> {
+        self.call_auth(wire::PATH_TALK, method, args)
+    }
+
+    pub(crate) fn profile(&mut self) -> Result<Value> {
+        let val = self.call_talk("getProfile", &wire::args_get_profile())?;
+        Ok(val
+            .as_struct()
+            .map(wire::decode_profile)
+            .unwrap_or_else(|| json!({})))
+    }
+
+    pub(crate) fn refresh_session(&mut self) -> Result<()> {
         let token = self
             .state
             .token_v3_issue_result
@@ -339,15 +304,29 @@ impl Api {
             ))?
             .to_owned();
         let access = access(&self.state)?.to_owned();
-        let args = serde_json::json!({"refreshToken": token});
-        let result = self.call_once("/api/auth/tokenRefresh", &args, &access, "", 0);
+        let args = wire::args_refresh(&token);
+        let result = self.call_thrift(
+            wire::PATH_TOKEN_REFRESH,
+            "refresh",
+            &args,
+            &access,
+            &[],
+            Duration::from_secs(30),
+        );
         let result = if result
             .as_ref()
             .err()
             .and_then(|error| error.downcast_ref::<RpcError>())
             .is_some_and(RpcError::retry_refresh)
         {
-            self.call_once("/api/auth/tokenRefresh", &args, &access, "", 0)
+            self.call_thrift(
+                wire::PATH_TOKEN_REFRESH,
+                "refresh",
+                &args,
+                &access,
+                &[],
+                Duration::from_secs(30),
+            )
         } else {
             result
         };
@@ -363,39 +342,119 @@ impl Api {
                 error
             }
         })?;
-        let access = value["accessToken"]
-            .as_str()
-            .filter(|token| !token.is_empty())
+        let s = value
+            .as_struct()
+            .ok_or(error::Failure::Bug("refresh token response".into()))?;
+        let new_access = s
+            .str_field(1)
+            .filter(|t| !t.is_empty())
             .ok_or(error::Failure::Bug("refresh missing access token".into()))?
             .to_owned();
-        self.state.token_v3_issue_result.access_token = access.clone();
-        if let Some(refresh) = value["refreshToken"].as_str() {
+        self.state.token_v3_issue_result.access_token = new_access.clone();
+        if let Some(refresh) = s.str_field(5).filter(|t| !t.is_empty()) {
             self.state.token_v3_issue_result.refresh_token = Some(refresh.into());
         }
-        for (name, value) in value
-            .as_object()
-            .ok_or(error::Failure::Bug("refresh token response".into()))?
-        {
-            if name != "accessToken" && name != "refreshToken" {
-                self.state
-                    .token_v3_issue_result
-                    .rest
-                    .insert(name.clone(), value.clone());
-            }
+        if let Some(dur) = s.i64_field(2) {
+            self.state
+                .token_v3_issue_result
+                .rest
+                .insert("durationUntilRefreshInSec".into(), json!(dur));
+        }
+        if let Some(iat) = s.i64_field(4) {
+            self.state
+                .token_v3_issue_result
+                .rest
+                .insert("tokenIssueTimeEpochSec".into(), json!(iat));
         }
         if let Some(path) = &self.session_path {
             save_state(path, &self.state)?;
         }
-        *self.stream_access.write().unwrap() = access;
+        *self.stream_access.write().unwrap() = new_access;
         Ok(())
     }
 }
-fn bytes_method(rt: &mut Runtime, call: Call, ptr: u32, args: &[u64]) -> Result<Vec<u8>> {
-    let h = rt
-        .method(call, ptr, args)
-        .with_context(|| format!("{call:?}"))?;
-    rt.output(h)
+
+pub(crate) fn decode_thrift_reply(
+    path: &str,
+    method: &str,
+    http: u16,
+    bytes: &[u8],
+) -> Result<TValue> {
+    if bytes.is_empty() {
+        if http == 200 {
+            return Ok(TValue::Struct(TStruct::new()));
+        }
+        return Err(RpcError {
+            gateway: 0,
+            method: method.into(),
+            http,
+            code: 0,
+            status: 0,
+        }
+        .into());
+    }
+    let reply = match thrift::read_reply(bytes) {
+        Ok(r) => r,
+        Err(_) if http != 200 => {
+            return Err(RpcError {
+                gateway: 0,
+                method: method.into(),
+                http,
+                code: 0,
+                status: 0,
+            }
+            .into());
+        }
+        Err(_) => {
+            return Err(error::Failure::Bug(format!(
+                "response decode failed: status={http} body-length={}",
+                bytes.len()
+            ))
+            .into());
+        }
+    };
+    match reply {
+        Reply::ApplicationException { .. } => Err(RpcError {
+            gateway: error::UNKNOWN_GATEWAY,
+            method: method.into(),
+            http,
+            code: 0,
+            status: 0,
+        }
+        .into()),
+        Reply::Ok(mut s) => {
+            if let Some(ok) = s.remove(&0) {
+                return Ok(ok);
+            }
+            if s.is_empty() {
+                return Ok(TValue::Struct(TStruct::new()));
+            }
+            let exc = s.get(&1).or_else(|| s.get(&2)).and_then(TValue::as_struct);
+            let exc_code = exc.and_then(|e| e.i32_field(1)).unwrap_or(0) as i64;
+            let (gateway, code) = if path == wire::PATH_TOKEN_REFRESH {
+                let gw = match exc_code {
+                    1000 => 10201,
+                    1001 => 10202,
+                    _ => error::UNKNOWN_GATEWAY,
+                };
+                (gw, 0)
+            } else if path == wire::PATH_QR || path == wire::PATH_QR_LP {
+                (10052, exc_code)
+            } else {
+                (error::TALK_EXCEPTION, exc_code)
+            };
+            Err(RpcError {
+                gateway,
+                method: method.into(),
+                http,
+                code,
+                status: i64::from(http),
+            }
+            .into())
+        }
+    }
 }
+
 fn decode(value: &str) -> Result<Vec<u8>> {
     use base64::{
         alphabet,
@@ -451,50 +510,6 @@ fn callback(base: &str, public: &[u8]) -> Result<String> {
 fn save_state(path: &Path, state: &Session) -> Result<()> {
     crate::credentials::save(path, &serde_json::to_value(state)?)
 }
-fn unwrap_keys(rt: &mut Runtime, key: u32, meta: &Value) -> Result<Vec<SessionKey>> {
-    ensure!(
-        meta["errorCode"].is_null() || meta["errorCode"].as_str() == Some("SUCCESS"),
-        "phone returned an E2EE key-transfer error"
-    );
-    let peer = decode(required(meta, "publicKey")?)?;
-    ensure!(peer.len() == 32, "phone public-key size");
-    let h = rt.bytes(&peer);
-    let channel = rt
-        .method(Call::Curve25519KeyCreateChannel, key, &[h])
-        .context("create phone key-transfer channel")?;
-    rt.release(h)?;
-    let h = rt.bytes(&decode(required(meta, "encryptedKeyChain")?)?);
-    let chain = rt
-        .method(Call::E2EEChannelUnwrapE2EEKeyChain, channel, &[h])
-        .context("unwrap phone keychain")?;
-    rt.release(h)?;
-    let size = rt
-        .method(Call::E2EEKeychainSize, chain, &[])
-        .context("keychain size")?;
-    ensure!((1..=64).contains(&size), "unexpected keychain size {size}");
-    let mut keys = Vec::new();
-    for i in 0..size {
-        let h = rt
-            .method(Call::E2EEKeychainGet, chain, &[i as u64])
-            .context("keychain entry")?;
-        let ptr = rt.object(h)?;
-        let id = rt
-            .method(Call::E2EEKeyGetKeyId, ptr, &[])
-            .context("key ID")?;
-        let public = bytes_method(rt, Call::E2EEKeyGetPublicKey, ptr, &[])?;
-        let exported = bytes_method(rt, Call::E2EEKeyExportKey, ptr, &[])?;
-        keys.push(SessionKey {
-            id: id.into(),
-            version: rt.method(Call::E2EEKeyGetVersion, ptr, &[])?,
-            rest: Default::default(),
-            public_key: STANDARD.encode(public),
-            exported_key: STANDARD.encode(exported),
-        });
-    }
-    rt.destroy("E2EEKeychain", chain)?;
-    rt.destroy("E2EEChannel", channel)?;
-    Ok(keys)
-}
 fn access(state: &Session) -> Result<&str> {
     ensure!(
         !state.token_v3_issue_result.access_token.is_empty(),
@@ -502,14 +517,27 @@ fn access(state: &Session) -> Result<&str> {
     );
     Ok(&state.token_v3_issue_result.access_token)
 }
+fn key_private_bytes(key: &SessionKey) -> Result<[u8; 32]> {
+    let encoded = key
+        .private_key
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or(error::SignInFailure::SavedSession)?;
+    decode(encoded)?
+        .try_into()
+        .map_err(|_| error::SignInFailure::SavedSession.into())
+}
 fn validate_keys(api: &mut Api) -> Result<()> {
+    ensure!(
+        api.state.format >= 2,
+        error::SignInFailure::LegacyChromeSession
+    );
     ensure!(!api.state.e2ee_keys.is_empty(), "no saved E2EE keys");
-    for index in 0..api.state.e2ee_keys.len() {
-        let id = api.state.e2ee_keys[index].id;
-        let ptr = e2ee::own_key(api, id)?;
-        let public = bytes_method(&mut api.rt, Call::E2EEKeyGetPublicKey, ptr, &[])?;
+    for key in &api.state.e2ee_keys {
+        let priv_bytes = key_private_bytes(key)?;
+        let pub_bytes = decode(&key.public_key)?;
         ensure!(
-            public.len() == 32 && public == decode(&api.state.e2ee_keys[index].public_key)?,
+            pub_bytes.len() == 32 && crypto::x25519_base(&priv_bytes).as_slice() == pub_bytes,
             "restored key mismatch"
         );
     }
@@ -528,19 +556,22 @@ impl NetworkActivity {
     }
 }
 
+#[cfg(feature = "harness")]
 pub const TOKEN: &str = "wODdrvWqmdP4Zliay-iF3cz3KZcK0ekrial868apg06TXeCo7A1hIQO0ESElHg6D";
 
-/// Derive and retain the HMAC object for one version/access-token pair.
+#[cfg(feature = "harness")]
 pub struct SigningKey {
     hmac: u32,
     derived: u32,
 }
+#[cfg(feature = "harness")]
 impl SigningKey {
     pub fn destroy(self, rt: &mut Runtime) -> Result<()> {
         rt.destroy("Hmac", self.hmac)?;
         rt.destroy("SecureKey", self.derived)
     }
 }
+#[cfg(feature = "harness")]
 pub fn signing_key(rt: &mut Runtime, access: &str, client_version: &str) -> Result<SigningKey> {
     let token = rt.string(TOKEN)?;
     let sk = rt.static_call(Call::SecureKeyLoadToken, &[token])?;
@@ -554,6 +585,7 @@ pub fn signing_key(rt: &mut Runtime, access: &str, client_version: &str) -> Resu
     rt.destroy("SecureKey", sk)?;
     Ok(SigningKey { hmac, derived: dk })
 }
+#[cfg(feature = "harness")]
 pub fn sign(rt: &mut Runtime, key: &SigningKey, path: &str, body: &str) -> Result<String> {
     let msg = rt.bytes(format!("{path}{body}").as_bytes());
     let out = rt.method(Call::HmacDigest, key.hmac, &[msg])?;
@@ -561,6 +593,7 @@ pub fn sign(rt: &mut Runtime, key: &SigningKey, path: &str, body: &str) -> Resul
     Ok(STANDARD.encode(rt.output(out)?))
 }
 
+#[cfg(test)]
 pub(crate) fn decode_response(
     path: &str,
     http: u16,
@@ -649,6 +682,29 @@ mod tests {
         assert!(url.contains("%2B"));
         assert!(url.ends_with("&e2eeVersion=1"));
         assert!(callback("file:///tmp/test", &[0; 32]).is_err());
+    }
+    #[test]
+    fn old_chrome_session_fixtures_deserialize_and_prompt_relogin() -> Result<()> {
+        for raw in [
+            include_str!("../fixtures/session-current.json"),
+            include_str!("../fixtures/session-pre-format.json"),
+        ] {
+            let value: Value = serde_json::from_str(raw)?;
+            let session: Session = serde_json::from_value(value.clone())?;
+            let roundtrip = serde_json::to_value(&session)?;
+            assert_eq!(
+                roundtrip["token_v3_issue_result"]["accessToken"],
+                value["token_v3_issue_result"]["accessToken"]
+            );
+            let mut api = Api::without_crypto()?;
+            api.state = session;
+            let err = validate_keys(&mut api).unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<error::SignInFailure>(),
+                Some(&error::SignInFailure::LegacyChromeSession)
+            );
+        }
+        Ok(())
     }
 }
 

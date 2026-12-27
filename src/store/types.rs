@@ -306,9 +306,9 @@ pub enum MidKind {
 
 pub fn mid_kind(mid: &str) -> Option<MidKind> {
     match *mid.as_bytes().first()? {
-        b'U' => Some(MidKind::User),
-        b'C' => Some(MidKind::Group),
-        b'R' => Some(MidKind::Room),
+        b'u' | b'U' => Some(MidKind::User),
+        b'c' | b'C' => Some(MidKind::Group),
+        b'r' | b'R' => Some(MidKind::Room),
         _ => None,
     }
 }
@@ -580,6 +580,36 @@ pub struct StickerPackage {
 #[cfg(test)]
 mod server_id_ordering {
     use super::*;
+    #[test]
+    fn mid_kind_accepts_canonical_lowercase_and_chrome_uppercase_prefixes() {
+        assert_eq!(
+            mid_kind("u0123456789abcdef0123456789abcdef"),
+            Some(MidKind::User)
+        );
+        assert_eq!(
+            mid_kind("U0123456789abcdef0123456789abcdef"),
+            Some(MidKind::User)
+        );
+        assert_eq!(
+            mid_kind("c0123456789abcdef0123456789abcdef"),
+            Some(MidKind::Group)
+        );
+        assert_eq!(
+            mid_kind("C0123456789abcdef0123456789abcdef"),
+            Some(MidKind::Group)
+        );
+        assert_eq!(
+            mid_kind("r0123456789abcdef0123456789abcdef"),
+            Some(MidKind::Room)
+        );
+        assert_eq!(
+            mid_kind("R0123456789abcdef0123456789abcdef"),
+            Some(MidKind::Room)
+        );
+        assert_eq!(mid_kind("x0123"), None);
+        assert_eq!(mid_kind(""), None);
+    }
+
     #[test]
     fn canonical_ids_sort_numerically() {
         let mut ids: Vec<_> = [

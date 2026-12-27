@@ -23,12 +23,11 @@ fn fixture() -> (Transport, TcpListener, Arc<ServerConfig>) {
         (roots, Arc::new(config))
     });
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
     let transport = Transport::configured(
         "test",
-        format!(
-            "https://localhost:{}",
-            listener.local_addr().unwrap().port()
-        ),
+        format!("https://localhost:{port}"),
+        format!("https://localhost:{port}/enc"),
         None,
         roots.clone(),
     )

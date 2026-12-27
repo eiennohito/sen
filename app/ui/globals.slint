@@ -52,7 +52,7 @@ export global ShellState {
     out property <bool> connection-failed: self.connection == ConnectionState.offline || self.signed-out || self.fatal;
     out property <bool> signed-out: self.connection == ConnectionState.signed-out;
     out property <bool> fatal: self.connection == ConnectionState.fatal;
-    out property <bool> sign-in-available: self.account-mid == "" || self.signed-out || self.fatal;
+    out property <bool> sign-in-available: self.account-mid == "" || self.signed-out;
     out property <bool> connection-feedback-visible: self.account-mid != "" && self.connection-failed && !self.window-modal-open && !(DetailState.detail-open && self.profile-sheet);
     out property <bool> connection-actions-enabled: self.sign-in-available && self.connection-feedback-visible && !self.retrying-connection && !AuthState.auth-busy;
     out property <length> connection-notice-height: 36px;

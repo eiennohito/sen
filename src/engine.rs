@@ -698,6 +698,7 @@ impl Worker {
                                 account_root,
                                 cache_root,
                                 store_mid,
+                                chrome_migration: None,
                                 inbox,
                                 tx,
                                 connection: Connection::Local,
@@ -762,6 +763,11 @@ enum ReactionFlight {
     Remove,
     Set(u32),
 }
+struct ChromeMigration {
+    old_mid: String,
+    chats_ready: bool,
+    friends_ready: bool,
+}
 struct Engine {
     local_previews: Option<(
         tempfile::TempDir,
@@ -802,6 +808,7 @@ struct Engine {
     account_root: Option<PathBuf>,
     cache_root: Option<PathBuf>,
     store_mid: Option<String>,
+    chrome_migration: Option<ChromeMigration>,
     inbox: Arc<Inbox>,
     tx: DeltaSender,
     connection: Connection,
@@ -1284,6 +1291,7 @@ impl Engine {
         })
     }
     fn reset_account(&mut self) {
+        self.chrome_migration = None;
         self.local_previews = None;
         self.assets_stop.cancel();
         if let Some(media) = self.media.take() {
@@ -1444,9 +1452,49 @@ impl Engine {
                 }
                 engine.store_mid = Some(p.mid.clone());
                 engine.store.set_account(&p.mid, p.clone())?;
+                let mut prev_last = None;
                 if let Some(root) = &engine.account_root {
+                    prev_last = std::fs::read_to_string(root.join("auth/last-account"))
+                        .ok()
+                        .map(|s| s.trim().to_owned());
                     crate::client::private_write(&root.join("auth/last-account"), p.mid.as_bytes())
                         .map_err(|error| StoreError::Io(std::io::Error::other(error)))?;
+                }
+                let mut migrate_friends = false;
+                if let Some(root) = engine.account_root.clone()
+                    && let Some(old_mid) = crate::store::chrome_migrate::discover_source(
+                        &root,
+                        &p.mid,
+                        &p.display_name,
+                        prev_last.as_deref(),
+                    )
+                {
+                    if let Ok(new_dir) = crate::locations::account_directory(&root, &p.mid)
+                        && let Err(error) = crate::client::private_write(
+                            &new_dir.join(crate::store::chrome_migrate::PENDING_MARKER),
+                            old_mid.as_bytes(),
+                        )
+                    {
+                        crate::reporting::log("chrome-migrate", "pending-marker", error.as_ref());
+                    }
+                    if let Ok(old_dir) = crate::locations::account_directory(&root, &old_mid) {
+                        match engine
+                            .store
+                            .import_chrome_preferences(&old_dir.join("store.sqlite3"))
+                        {
+                            Ok(true) => engine.emit(Delta::Prefs(engine.store.prefs()?)),
+                            Ok(false) => {}
+                            Err(error) => {
+                                crate::reporting::log("chrome-migrate", "prefs", &error);
+                            }
+                        }
+                    }
+                    engine.chrome_migration = Some(ChromeMigration {
+                        old_mid,
+                        chats_ready: false,
+                        friends_ready: false,
+                    });
+                    migrate_friends = true;
                 }
                 engine.emit(Delta::Profile(p));
                 engine.account = AccountSession::Ready;
@@ -1455,6 +1503,9 @@ impl Engine {
                 }
                 engine.connection(Connection::Online);
                 engine.inbox.refresh(Refresh::ChatList);
+                if migrate_friends {
+                    engine.inbox.refresh(Refresh::Friends);
+                }
                 for chat in engine.store.pending_reads()? {
                     engine.inbox.refresh(Refresh::Read(chat));
                 }
@@ -1466,6 +1517,55 @@ impl Engine {
                 Ok(())
             },
         );
+        Ok(())
+    }
+    fn run_chrome_migration(&mut self, chats_done: bool, friends_done: bool) -> Result<()> {
+        let Some(state) = self.chrome_migration.as_mut() else {
+            return Ok(());
+        };
+        state.chats_ready |= chats_done;
+        state.friends_ready |= friends_done;
+        let old_mid = state.old_mid.clone();
+        let ready_to_finish = state.chats_ready && state.friends_ready;
+        let Some(root) = self.account_root.clone() else {
+            return Ok(());
+        };
+        let old_db = match crate::locations::account_directory(&root, &old_mid) {
+            Ok(dir) => dir.join("store.sqlite3"),
+            Err(_) => {
+                self.chrome_migration = None;
+                return Ok(());
+            }
+        };
+        match self.store.import_chrome_history(&old_db) {
+            Ok(report) => {
+                if report.any_changes() {
+                    self.emit(Delta::Prefs(self.store.prefs()?));
+                    self.force_list = true;
+                    self.force_window = true;
+                    self.publish()?;
+                }
+                if ready_to_finish {
+                    if let Some(new_mid) = self.store_mid.as_deref()
+                        && let Ok(new_dir) = crate::locations::account_directory(&root, new_mid)
+                    {
+                        if let Err(error) = crate::client::private_write(
+                            &new_dir.join(crate::store::chrome_migrate::DONE_MARKER),
+                            old_mid.as_bytes(),
+                        ) {
+                            crate::reporting::log("chrome-migrate", "done-marker", error.as_ref());
+                        }
+                        let _ = crate::locations::remove_file(
+                            &new_dir.join(crate::store::chrome_migrate::PENDING_MARKER),
+                        );
+                    }
+                    self.chrome_migration = None;
+                }
+            }
+            Err(error) => {
+                crate::reporting::log("chrome-migrate", "import", &error);
+            }
+        }
         Ok(())
     }
     fn next_seq(&mut self) -> u32 {
@@ -2488,6 +2588,8 @@ impl Engine {
                 }
                 if page.more {
                     engine.inbox.refresh(Refresh::MoreChats);
+                } else {
+                    engine.run_chrome_migration(true, false)?;
                 }
                 engine.publish()?;
                 let has_more_local = engine.has_more_local_chats()?;
@@ -2645,6 +2747,7 @@ impl Engine {
                             }
                         }
                         engine.store.save_contacts(&rows)?;
+                        engine.run_chrome_migration(false, true)?;
                         engine.emit_contacts()?;
                         Ok(())
                     },
