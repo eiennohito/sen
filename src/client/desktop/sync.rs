@@ -2,7 +2,6 @@
 //! Credentials never enter arguments or diagnostics.
 use super::*;
 use crate::client::http::CancelToken;
-use crate::client::legy::LegyCipher;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,13 +66,11 @@ pub fn receive_with_auth(
     deliver: impl FnMut(Event) -> bool,
 ) -> Result<()> {
     let transport = http::Transport::new(client_version)?;
-    let legy = LegyCipher::new()?;
-    receive_on(&transport, &legy, revision, stop, authorize, deliver, pause)
+    receive_on(&transport, revision, stop, authorize, deliver, pause)
 }
 
 fn receive_on(
     transport: &http::Transport,
-    legy: &LegyCipher,
     revision: u64,
     stop: &Arc<CancelToken>,
     mut authorize: impl FnMut(bool) -> Result<String>,
@@ -91,7 +88,6 @@ fn receive_on(
         let token = authorize(false)?;
         let result = poll_once(
             transport,
-            legy,
             &token,
             &mut revisions,
             &mut global_rev,
@@ -162,10 +158,8 @@ fn receive_on(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn poll_once(
     transport: &http::Transport,
-    legy: &LegyCipher,
     access: &str,
     revisions: &mut Revisions,
     global_rev: &mut i64,
@@ -175,68 +169,25 @@ fn poll_once(
 ) -> Result<PollOutcome> {
     let args = wire::args_sync(revisions.local as i64, 100, *global_rev, *individual_rev);
     let payload = thrift::write_call("sync", &args);
-    let result = if legy::uses_encrypted_transport(wire::PATH_SYNC, access) {
-        let wrapped = legy.encrypt_request(wire::PATH_SYNC, access, &payload);
-        let headers = [
-            ("x-line-application", transport.application.as_str()),
-            ("x-le", "7"),
-            ("x-lap", legy::LEGY_LAP),
-            ("x-lpv", "1"),
-            ("x-lcs", legy.x_lcs()),
-            ("user-agent", transport.user_agent.as_str()),
-            ("content-type", "application/x-thrift"),
-            ("x-lal", "en_US"),
-            ("x-lhm", "POST"),
-            ("accept", "*/*"),
-        ];
-        transport
-            .request_bytes_cancellable(
-                &transport.enc_url,
-                bytes::Bytes::from(wrapped),
-                &headers,
-                Some(stop.clone()),
-                POLL_TIMEOUT,
-            )
-            .and_then(|(status, resp_headers, body)| {
-                let (inner, inner_body) = legy.decrypt_response(&body)?;
-                let mut merged = resp_headers;
-                for (k, v) in inner {
-                    if let (Ok(name), Ok(val)) = (
-                        hyper::header::HeaderName::from_bytes(k.as_bytes()),
-                        hyper::header::HeaderValue::from_str(&v),
-                    ) {
-                        merged.insert(name, val);
-                    }
-                }
-                let inner_status = merged
-                    .get("x-lc")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u16>().ok())
-                    .filter(|&c| c != 200)
-                    .unwrap_or(status);
-                Ok((inner_status, inner_body))
-            })
-    } else {
-        let headers = [
-            ("content-type", "application/x-thrift"),
-            ("accept", "application/x-thrift"),
-            ("x-line-application", transport.application.as_str()),
-            ("user-agent", transport.user_agent.as_str()),
-            ("x-lal", "en_US"),
-            ("x-lpv", "1"),
-            ("x-lhm", "POST"),
-            ("x-line-access", legy::resolve_access_token(access)),
-        ];
-        transport
-            .request_bytes_cancellable(
-                wire::PATH_SYNC,
-                bytes::Bytes::from(payload),
-                &headers,
-                Some(stop.clone()),
-                POLL_TIMEOUT,
-            )
-            .map(|(status, _headers, body)| (status, body))
-    };
+    let headers = [
+        ("content-type", "application/x-thrift"),
+        ("accept", "application/x-thrift"),
+        ("x-line-application", transport.application.as_str()),
+        ("user-agent", transport.user_agent.as_str()),
+        ("x-lal", "en_US"),
+        ("x-lpv", "1"),
+        ("x-lhm", "POST"),
+        ("x-line-access", legy::resolve_access_token(access)),
+    ];
+    let result = transport
+        .request_bytes_cancellable(
+            wire::PATH_SYNC,
+            bytes::Bytes::from(payload),
+            &headers,
+            Some(stop.clone()),
+            POLL_TIMEOUT,
+        )
+        .map(|(status, _headers, body)| (status, body));
 
     let (status, body) = match result {
         Ok(pair) => pair,

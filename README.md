@@ -13,15 +13,14 @@ messenger on Linux, written in Rust with [Slint](https://slint.dev).
 
 ## tl;dr
 
-閃 is a native LINE client for Linux desktops. It speaks the same protocol as
-the official LINE for Chrome extension and borrows that extension's crypto
-module from your browser, so you need the extension installed. Sign in by
-scanning a QR code with LINE on your phone.
+閃 is a standalone native LINE client for Linux desktops. It speaks LINE's
+PC LEGY Thrift Compact protocol (`DESKTOPMAC`) with pure-Rust end-to-end
+encryption — no browser, Chrome extension, or WebAssembly module required.
+Sign in by scanning a QR code with LINE on your phone.
 
 ```sh
 # Needs: a recent stable Rust, a C compiler, pkg-config, fontconfig headers,
-# a Secret Service keyring (GNOME Keyring, KWallet, …) and LINE for Chrome
-# installed in Chrome or Chromium.
+# and a Secret Service keyring (GNOME Keyring, KWallet, …).
 git clone https://github.com/eiennohito/sen.git && cd sen
 cargo build --release -p sen-desktop
 python3 tools/install-desktop.py   # binary, icon, launcher, D-Bus service for your user
@@ -30,10 +29,10 @@ sen                                 # or just run: cargo run --release -p sen-de
 
 Builds are local only for now: no CI, no packages.
 
-**Signing in to 閃 uses the same device slot as LINE for Chrome, so it signs
-the extension out** (and the other way round). 閃 is not affiliated with or
-endorsed by LY Corporation, and using an unofficial client may be against
-LINE's terms of service. Use it at your own risk.
+**Signing in to 閃 uses LINE's PC desktop device slot, so it signs out LINE
+on another PC** (Windows or macOS). 閃 is not affiliated with or endorsed by LY
+Corporation, and using an unofficial client may be against LINE's terms of
+service. Use it at your own risk.
 
 ## This project is vibe coded
 
@@ -53,15 +52,21 @@ places. Bug reports with steps to reproduce are welcome.
 - **More → Clear chat history** in a chat clears messages from this computer.
   Sen remembers the cutoff for that chat so syncing won't restore removed messages.
   Drafts, unsent messages, downloaded files and history on LINE stay intact.
-- Text, replies, mentions, LINE emoji, stickers, photos, files and Flex
-  (rich) messages. Rich text is selectable.
-- Photos open in your default image viewer and videos play in your default
-  player (downloaded first; 閃 has no player of its own).
+- Text, replies, mentions, LINE emoji, stickers, photos, files, Flex (rich)
+  messages, and official-account RICH (imagemap) messages. Rich text is
+  selectable.
+- Built-in mipmap photo viewer with zoom, pan, and DPI-aware resampling; videos
+  play in your default player (downloaded first; 閃 has no player of its own).
 - Sending text, stickers, photos and files, including paste and drag and drop.
-- Reactions (set, remove, see who reacted), read receipts and unread counts.
+- Reactions (set, remove, see who reacted), rendered with colour emoji for
+  predefined reactions and fetched artwork for paid reactions; read receipts
+  and unread counts.
 - Editing your own display name and status message.
 - Desktop notifications, tray icon, background mode and autostart.
 - Logging out, optionally deleting that account's local data.
+- Automatic, non-destructive migration of local chat history from Chrome-era
+  Sen stores when signing in (plus `tools/port_chrome_history.py` for offline
+  CLI migration).
 - History is kept locally, so cached chats open instantly and offline.
 - Follows the system light or dark theme; full keyboard navigation and screen
   reader labels.
@@ -72,14 +77,13 @@ supported yet".
 
 ## How it works
 
-LINE for Chrome talks JSON over HTTPS to LINE's Chrome gateway and does
-end-to-end encryption (Letter Sealing) in a WebAssembly module. 閃 implements
-that protocol in Rust and runs the extension's unmodified `ltsm.wasm` with
-[wasmi](https://github.com/wasmi-labs/wasmi) for the crypto. At startup 閃 looks for the newest installed
-extension (`ophjlpahpchlmihnnnihgmmeilfjmjjc`) in Chrome and Chromium profiles
-under `$XDG_CONFIG_HOME` (default `~/.config`), loads `static/js/ltsm.wasm` and
-uses the extension's version for requests. Reaction artwork is also loaded from
-the installed extension.
+閃 implements LINE's native PC LEGY Thrift Compact protocol (`DESKTOPMAC`) in
+Rust and sends requests directly over HTTPS to `legy.line-apps.com` (`/S4`,
+`/SYNC4` long-polling, `/RE4`, `/TSHOP4`, `/RS4`, `/EXT/auth/tokenrefresh/v1`,
+`/acct/lgn/sq/v1`, and `/acct/lp/lgn/sq/v1`). End-to-end encryption (Letter
+Sealing V1 and V2, X25519 key exchange, keychain and group-key unwrapping) and
+media encryption (AES-256-CTR, HKDF-SHA256, HMAC-SHA256) are all implemented in
+Rust with no external runtime.
 
 The UI is Slint with the software renderer on winit (Wayland and X11). HTTP is
 hyper with rustls and WebPKI roots. SQLite holds the local history. See
@@ -116,7 +120,7 @@ Agents and contributors follow [docs/deslop.md](docs/deslop.md) and
 [docs/dependencies.md](docs/dependencies.md).
 [docs/ux-model.md](docs/ux-model.md) defines behaviour,
 [docs/visual-design.md](docs/visual-design.md) the look, and
-[docs/protocol-traces.md](docs/protocol-traces.md) the protocol evidence.
+[docs/protocol-traces.md](docs/protocol-traces.md) historical protocol notes.
 
 Synthetic demo (no account, no network):
 
@@ -161,19 +165,19 @@ python3-fonttools) fetches the font into the gitignored `fonts/`, and
 `SEN_EMOJI_FONT="$PWD/fonts/NotoColorEmoji.ttf"` uses it without downloading.
 The checker and launcher set this automatically.
 
-The crypto harness tests the module against the fixtures:
+A standalone live probe (`examples/legy-probe.rs`) exercises QR sign-in,
+profile fetch, revision lookup and token refresh against LINE using a temporary
+directory (note: signing in uses the PC desktop slot):
 
 ```sh
-cargo run --release --features harness --example crypto-harness
+cargo run --release --features harness --example legy-probe
 ```
 
 ## Licence
 
 閃 is licensed under the [GNU GPL v3](LICENSE) (`GPL-3.0-only`). The vendored and
 patched `parley` crate keeps its own licence (Apache-2.0 or MIT) under
-[third_party/](third_party/README.md). The WASM binding conventions follow
-beeper/line (MIT, [licence](licenses/beeper-line-MIT.txt)). Noto Color Emoji
-is OFL-1.1.
+[third_party/](third_party/README.md). Noto Color Emoji is OFL-1.1.
 
 LINE is a trademark of LY Corporation. 閃 is not affiliated with or endorsed by
 LY Corporation.

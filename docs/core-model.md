@@ -8,11 +8,12 @@ engine, controller and presenter. Behaviour is defined in
 
 ## Crates and threads
 
-- `sen` (root crate, `src/`): `runtime.rs` hosts LINE's crypto WASM;
-  `crypto_module.rs` finds and validates the installed module; `client/`
-  implements pairing, signing, RPC, the SSE stream and media; `backend/`
-  provides `LineBackend` and the feature-gated `FakeBackend`; `store.rs`,
-  `engine.rs` and `controller.rs` are described below.
+- `sen` (root crate, `src/`): `client/` implements the native PC LEGY Thrift
+  Compact protocol (`thrift.rs`, `wire.rs`, `legy.rs`), pure-Rust E2EE crypto
+  (`crypto.rs`, `e2ee.rs`), QR login (`pairing.rs`), and desktop RPCs, `/SYNC4`
+  long-polling and media (`desktop/`); `backend/` provides `LineBackend` and
+  the feature-gated `FakeBackend`; `store.rs`, `engine.rs` and `controller.rs`
+  are described below.
 - `sen-desktop` (`app/`, binary `sen`): startup, Slint callbacks, the presenter
   (`app/src/presenter/`) and desktop integration (notifications, tray, portals,
   autostart).
@@ -22,8 +23,8 @@ engine, controller and presenter. Behaviour is defined in
 | Thread | Owns |
 | --- | --- |
 | store thread | `Engine` and the only writable SQLite connection |
-| `sen-net` | backend, credentials, the WASM runtime and RPC execution |
-| `sen-sync` | the SSE operation stream |
+| `sen-net` | backend, credentials, native crypto and Thrift RPC execution |
+| `sen-sync` | `/SYNC4` long-polling |
 | `sen-asset-0..2` | media downloads, decryption, decoding and the thumbnail cache |
 | `sen-upload-0..1` | attachment uploads |
 | `sen-http` | the process-wide async executor that drives every HTTP connection |
@@ -32,7 +33,7 @@ engine, controller and presenter. Behaviour is defined in
 
 Desktop D-Bus work (single instance, notifications, tray) runs on its own
 threads, never on the UI thread. Transport is hyper HTTP/1 over rustls (ring,
-WebPKI roots); RPC, SSE and media use separate clients and pools, and DNS uses
+WebPKI roots); RPC, sync and media use separate clients and pools, and DNS uses
 async-net's system lookup. Limits and deadlines are in
 [app-design.md](app-design.md#transport).
 
@@ -42,9 +43,9 @@ async-net's system lookup. Limits and deadlines are in
 flowchart LR
     UI[Controller / AppState] -->|Intent| Engine[Store thread / Engine]
     Engine --> Store[SQLite / sole writer]
-    Engine -->|jobs| Net[Net thread / Backend / WASM]
+    Engine -->|jobs| Net[Net thread / Backend]
     Net -->|completions| Engine
-    SSE[SSE thread] -->|operations| Engine
+    Sync[Sync thread] -->|operations| Engine
     Uploads[Upload workers] -->|completions| Engine
     Assets[Asset workers] -->|media deltas| UI
     Engine -->|FIFO deltas| UI
@@ -85,6 +86,9 @@ from subsequent pages and live events without changing server read markers.
 The 17 → 18 migration tracks the cleared portion of the server unread count
 and the last cleared message ID. This lets the badge include uncached arrivals
 and retire the adjustment when the server acknowledges the cleared range.
+When signing in with a canonical 33-char PC MID, `src/store/chrome_migrate.rs`
+also performs an automatic, read-only import of preferences and history from an
+existing Chrome-era Sen store (44-char opaque MIDs).
 
 The tables in `src/store/schema.sql` are:
 
@@ -122,6 +126,8 @@ serialized into `body_json`. Its variants are:
 - `Text { text, spans }`, with inline emoji offsets in both UTF-16 and UTF-8;
 - `Flex { alt_text, lines, links }`, the readable text and links extracted from
   a Flex message;
+- `Rich { alt_text, asset, size, areas }`, official-account imagemap messages
+  with clickable regions;
 - `Photo { asset, size, album_count, caption }`;
 - `Sticker { pkg, id, ver, asset, text }`;
 - `File { name, size, asset }`;
@@ -262,7 +268,7 @@ with `RefreshFailed` and cleared with `RefreshRecovered`. Store failures use
 instrumentation under `ui-debug`. Unexpected worker failure emits `Fatal`; normal
 shutdown does not.
 
-The SSE thread reads the RPC client's shared access-token view and requests
+The sync thread reads the RPC client's shared access-token view and requests
 refresh through the worker. The RPC client owns token refresh and persistence.
 Operations enter the engine in stream order; their revision is persisted with
 the applied operation. Catch-up operations carry a typed replay flag that
@@ -306,32 +312,28 @@ pending `slint::invoke_from_event_loop` callback. The callback drains the delta
 FIFO and applies the batch immediately, including during pointer interaction.
 There is no periodic delta-drain timer or deferred pointer-down queue.
 
-## Crypto boundary
+## Crypto
 
-The app runs the unmodified `ltsm.wasm` of the installed LINE for Chrome
-extension through `src/runtime.rs`; nothing is copied into the repository.
-The net thread owns one runtime for signing, decryption, history and sends.
-`src/client/e2ee.rs` caches public-key responses (256 entries) and the client
-caches channels (64). A WASM exception poisons the runtime, which is then
-replaced, resetting channel pointers. A native replacement is blocked on the
-proprietary SKB token and private-key loading and opaque MID conversion, so
-there is no native signing or serialised-key fallback.
+Message and key-exchange cryptography is pure Rust (`src/client/crypto.rs`):
+X25519 key agreement, Letter Sealing V1 (AES-256-CBC + ECB-XOR MAC) and V2
+(AES-256-GCM with AAD), and keychain / group-shared-key unwrapping.
+`src/client/e2ee.rs` caches public-key responses (256 entries) and `Api` caches
+derived shared secrets per channel (64). `fixtures/letter-sealing-v2.json`
+holds independent interoperability vectors tested directly against the Rust
+implementation, and `examples/legy-probe.rs` (feature `harness`) provides a
+standalone live probe of QR login, profile, revision and token refresh.
 
 Media file crypto is native (`src/client/desktop/assets.rs` and `upload.rs`):
 HKDF-SHA256 derives the AES-256-CTR and HMAC-SHA256 keys, and authentication
 precedes decryption. Videos are the exception: they are never held in memory.
 The `Media` asset purpose streams one to a private `.part` file under the
 account cache (`media/<key>/`) and renames it only after the tag verifies.
-Chrome authenticates an encrypted video by HMAC over the SHA-256 digests of its
-128 KiB ciphertext chunks; that rule is read from the extension, not observed
-on the wire, so the stream also accepts a tag over the raw ciphertext. A video
-asset is its preview's bare object (`Asset::video`), so rows stored before
+Encrypted videos authenticate by HMAC over the SHA-256 digests of 128 KiB
+ciphertext chunks, and the stream also accepts a tag over the raw ciphertext. A
+video asset is its preview's bare object (`Asset::video`), so rows stored before
 videos had an asset still play. Media copies older than a day are pruned when
 the cache opens. The synthetic `fixtures/media.json` comes from
-`tools/generate-media-fixture.go`. `examples/crypto-harness.rs` (feature
-`harness`) checks synthetic Letter Sealing and signing fixtures from
-`tools/generate-fixture.go` against the installed module, with an optional
-explicit WASM override. Fixtures never select the app's runtime module.
+`tools/generate-media-fixture.go`.
 
 ## Test backends
 

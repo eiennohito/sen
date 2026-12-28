@@ -8,13 +8,14 @@ publish = false
 description = "Unofficial desktop client for the LINE messaging service"
 
 [features]
-demo = ["dep:tempfile", "sen/demo", "sen-ui/demo"]
+demo = ["dep:tempfile", "dep:serde_json", "sen/demo", "sen-ui/demo"]
 ui-debug = ["demo", "sen-ui/ui-debug", "dep:i-slint-backend-selector"]
 
 [dev-dependencies]
 sen-ui = { path = "../ui", features = ["testing"] }
 i-slint-backend-testing = "=1.19.1"
 sen = { path = "..", features = ["demo"] }
+serde_json = "1"
 
 [dependencies]
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
@@ -24,8 +25,7 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "com
 sen = { path = ".." }
 sen-ui = { path = "../ui" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 url = "2"
 arboard = { version = "=3.6.1", features = ["wayland-data-control"] }

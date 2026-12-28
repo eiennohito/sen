@@ -330,7 +330,6 @@ export global AuthState {
     in-out property <string> auth-stage;
     in-out property <string> auth-error;
     in-out property <string> session-cause;
-    in-out property <bool> auth-prerequisite-missing;
     callback start-sign-in();
     callback cancel-sign-in();
     public function close-sign-in() { ShellState.request-panel(PanelState.none); ShellState.focus-connection-first(); }

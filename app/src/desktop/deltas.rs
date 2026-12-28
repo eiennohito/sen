@@ -221,7 +221,6 @@ impl Desktop {
                     PairEvent::Qr(p) => {
                         g.set_auth_stage(text::WAITING_FOR_SCAN.into());
                         g.set_auth_pin("".into());
-                        g.set_auth_prerequisite_missing(false);
                         g.set_auth_qr(slint::Image::load_from_path(p).unwrap_or_default());
                     }
                     PairEvent::Pin(pin) => {
@@ -234,7 +233,6 @@ impl Desktop {
             }
             Delta::PairFailed { reason } => {
                 let cancelled = matches!(reason, sen::client::error::SignInFailure::Cancelled);
-                g.set_auth_prerequisite_missing(reason.is_prerequisite());
                 g.set_auth_phase(AuthPhase::Preparing);
                 g.set_auth_qr(slint::Image::default());
                 g.set_auth_pin("".into());

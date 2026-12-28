@@ -37,7 +37,7 @@ The checker builds nothing. It owns headless demos with temporary XDG data
 and cache directories and a private D-Bus session, waits up to 30 seconds for
 MCP `initialize`, and resets synthetic state between groups in each window.
 `--all` runs the normal (980 px), wide (1280×900) and narrow matrices plus
-separate signed-out, missing-module and virtual-wheel launches, in a random
+separate signed-out and virtual-wheel launches, in a random
 order it prints as a seed (`--seed N` repeats it). `--wide` selects 1280×900
 for individual groups; `--screenshots DIRECTORY` captures surfaces. Release is
 the default binary and is required for final timings. `ui-debug` forwards to

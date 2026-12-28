@@ -88,9 +88,6 @@ pub enum ServerRefusal {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("sign-in: {}", self.kind())]
 pub enum SignInFailure {
-    CryptoModule(std::path::PathBuf),
-    ExtensionMissing,
-    CryptoChanged { version: String, missing: String },
     StateDirectory(std::path::PathBuf),
     Keyring,
     Network,
@@ -197,17 +194,8 @@ pub fn classify(error: &anyhow::Error) -> Failure {
 }
 
 impl SignInFailure {
-    pub fn is_prerequisite(&self) -> bool {
-        matches!(
-            self,
-            Self::CryptoModule(_) | Self::ExtensionMissing | Self::CryptoChanged { .. }
-        )
-    }
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::CryptoModule(_) | Self::ExtensionMissing | Self::CryptoChanged { .. } => {
-                "crypto-module"
-            }
             Self::StateDirectory(_) => "state-directory",
             Self::Keyring => "keyring",
             Self::Network => "network",
@@ -239,8 +227,6 @@ pub fn sign_in_failure(error: &anyhow::Error, cancelled: bool) -> SignInFailure 
     }
     classify(error).sign_in_reason()
 }
-
-impl wasmi::core::HostError for SignInFailure {}
 
 impl Failure {
     pub fn sign_in_reason(self) -> SignInFailure {

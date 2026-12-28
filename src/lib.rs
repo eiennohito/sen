@@ -1,16 +1,14 @@
-//! LINE client protocol, crypto host and desktop application core.
+//! LINE client protocol, native crypto and desktop application core.
 pub mod attachments;
 pub mod backend;
 pub mod client;
 pub mod controller;
 pub mod credentials;
-pub mod crypto_module;
 pub mod engine;
 pub mod images;
 pub mod locations;
 mod logout;
 pub mod reporting;
-pub mod runtime;
 pub mod store;
 pub mod system_events;
 #[cfg(any(test, feature = "demo"))]

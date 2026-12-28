@@ -54,12 +54,9 @@ impl Presenter {
     }
     pub(super) fn quote(&self, m: &StoredMessage, state: &AppState) -> MessageRow {
         let image_key = m.body.image().map(|a| a.key()).unwrap_or_default();
-        let image = self.images.small_scaled(
-            &image_key,
-            32.0,
-            32.0,
-            super::assets::FitMode::Contain,
-        );
+        let image =
+            self.images
+                .small_scaled(&image_key, 32.0, 32.0, super::assets::FitMode::Contain);
         MessageRow {
             sender_name: if m.outgoing {
                 names::YOU.into()

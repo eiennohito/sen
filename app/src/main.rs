@@ -44,7 +44,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "demo")]
     let mut dev_args = dev::demo::Args::default();
     let mut client_version = None;
-    let mut wasm_override = None;
     let mut locations = sen::locations::Locations::from_environment()?;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -63,9 +62,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--client-version" => {
                 client_version = Some(args.next().ok_or("missing client version")?)
             }
-            "--wasm" => {
-                wasm_override = Some(args.next().ok_or("missing wasm")?.into());
-            }
             "--cache-dir" => locations.cache = args.next().ok_or("missing cache directory")?.into(),
             #[cfg(feature = "demo")]
             _ if dev_args.parse(&arg, &mut args)? => {}
@@ -75,7 +71,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     startup::start(
         locations,
         client_version,
-        wasm_override,
         #[cfg(feature = "demo")]
         dev_args,
     )

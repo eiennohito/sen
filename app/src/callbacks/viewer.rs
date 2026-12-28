@@ -5,12 +5,18 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
     global_callback!(ui, actions, G, on_retry_original, |ui, d| {
         d.retry_original(&ui);
     });
-    global_callback!(ui, actions, G, on_viewer_render, |ui, d, vp_w, vp_h, zoom, pan_x, pan_y| {
-        d.viewer_viewport = (vp_w, vp_h, zoom, pan_x, pan_y);
-        if ui.global::<G>().get_viewer_open() {
-            d.render_viewer(&ui);
+    global_callback!(
+        ui,
+        actions,
+        G,
+        on_viewer_render,
+        |ui, d, vp_w, vp_h, zoom, pan_x, pan_y| {
+            d.viewer_viewport = (vp_w, vp_h, zoom, pan_x, pan_y);
+            if ui.global::<G>().get_viewer_open() {
+                d.render_viewer(&ui);
+            }
         }
-    });
+    );
     global_callback!(ui, actions, G, on_open_photo, |ui, d, key| {
         d.open_photo(&ui, key.as_str());
     });

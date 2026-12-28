@@ -195,8 +195,8 @@ mod tests {
         )));
         assert!(!output.contains("invariant"));
         assert!(!output.contains("private-message"));
-        let sign_in = crate::client::error::SignInFailure::CryptoModule("private-path".into());
-        assert_eq!(chain(&sign_in), "sign-in:crypto-module");
+        let sign_in = crate::client::error::SignInFailure::StateDirectory("private-path".into());
+        assert_eq!(chain(&sign_in), "sign-in:state-directory");
         assert_eq!(
             chain(&crate::client::error::Failure::Bug("decode".into())),
             "client-bug:decode"

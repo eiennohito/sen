@@ -98,7 +98,11 @@ impl Assets {
         for asset in state.chats.values().filter_map(|c| c.chat.avatar.as_ref()) {
             enqueue(asset);
         }
-        for asset in state.members.iter().filter_map(|m| m.contact.avatar.as_ref()) {
+        for asset in state
+            .members
+            .iter()
+            .filter_map(|m| m.contact.avatar.as_ref())
+        {
             enqueue(asset);
         }
         for m in state
@@ -118,10 +122,7 @@ impl Assets {
                     enqueue(asset);
                 }
             }
-            if let Some(asset) = state
-                .contact(&m.sender_id)
-                .and_then(|c| c.avatar.as_ref())
-            {
+            if let Some(asset) = state.contact(&m.sender_id).and_then(|c| c.avatar.as_ref()) {
                 enqueue(asset);
             }
         }
@@ -289,7 +290,9 @@ mod tests {
         let last_bulk = bulk_keys.iter().map(|k| pos(k)).max().unwrap();
 
         assert_eq!(
-            keys.iter().filter(|k| **k == dm_contact_avatar.key()).count(),
+            keys.iter()
+                .filter(|k| **k == dm_contact_avatar.key())
+                .count(),
             1,
             "shared 1:1 chat/friend avatar must be sent once"
         );

@@ -39,12 +39,12 @@ pub fn resize_rgba(image: &RgbaImage, width: u32, height: u32, filter: FilterTyp
     if image.width() == width && image.height() == height {
         return image.clone();
     }
-    let has_alpha = image.as_raw().chunks_exact(4).any(|p| p[3] < 255);
+    let has_alpha = image.as_raw().as_chunks::<4>().0.iter().any(|p| p[3] < 255);
     if !has_alpha {
         return image::imageops::resize(image, width, height, filter);
     }
     let mut premul = image.clone();
-    for p in premul.as_mut().chunks_exact_mut(4) {
+    for p in premul.as_mut().as_chunks_mut::<4>().0 {
         let a = u32::from(p[3]);
         if a < 255 {
             p[0] = ((u32::from(p[0]) * a + 127) / 255) as u8;
@@ -53,7 +53,7 @@ pub fn resize_rgba(image: &RgbaImage, width: u32, height: u32, filter: FilterTyp
         }
     }
     let mut resized = image::imageops::resize(&premul, width, height, filter);
-    for p in resized.as_mut().chunks_exact_mut(4) {
+    for p in resized.as_mut().as_chunks_mut::<4>().0 {
         let a = u32::from(p[3]);
         if a == 0 {
             p[0] = 0;

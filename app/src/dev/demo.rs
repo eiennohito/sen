@@ -73,11 +73,10 @@ pub(super) fn scenario(ui: &AppWindow, d: &mut Desktop, fake: &FakeBackend, kind
     let chat = d.state.selected.clone().unwrap_or(ChatId("alice".into()));
     use DemoScenario::*;
     match kind {
-        SignInCrypto | SignInState | SignInKeyring | SignInNetwork | SignInServer | SignInPhone
+        SignInState | SignInKeyring | SignInNetwork | SignInServer | SignInPhone
         | SignInCancelled => {
             use sen::client::error::SignInFailure::*;
             fake.fail_sign_in(Some(match kind {
-                SignInCrypto => CryptoModule("/demo/crypto.wasm".into()),
                 SignInState => StateDirectory("/demo/state".into()),
                 SignInKeyring => Keyring,
                 SignInNetwork => Network,
@@ -345,11 +344,6 @@ pub(super) fn scenario(ui: &AppWindow, d: &mut Desktop, fake: &FakeBackend, kind
 
 pub fn configure(fake: &FakeBackend, scene: &str, case: Option<&str>) {
     if scene == "signed-out" {
-        if case == Some("missing-module") {
-            fake.fail_open(Some(sen::client::error::SignInFailure::CryptoModule(
-                "/demo/crypto.wasm".into(),
-            )));
-        }
         return;
     }
     demo_data::seed(fake);

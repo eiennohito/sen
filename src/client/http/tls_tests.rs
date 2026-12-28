@@ -27,7 +27,6 @@ fn fixture() -> (Transport, TcpListener, Arc<ServerConfig>) {
     let transport = Transport::configured(
         "test",
         format!("https://localhost:{port}"),
-        format!("https://localhost:{port}/enc"),
         None,
         roots.clone(),
     )

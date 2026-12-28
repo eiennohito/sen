@@ -8,8 +8,8 @@ transport, errors and performance budgets. Behaviour is in
 ## Product goals
 
 A small, quiet messaging client: fast startup, CPU rendering, low idle memory,
-and dependable Japanese input. Slint is the GUI toolkit; LINE's original
-crypto module runs behind the Rust host. Use ordinary text, flat colours and
+and dependable Japanese input. Slint is the GUI toolkit; the protocol and
+cryptography are implemented in pure Rust. Use ordinary text, flat colours and
 restrained spacing. Avoid animated backgrounds, blur, shadows and continuously
 running timers. The app opens the account's SQLite store before connecting, so
 cached chats are usable offline. `--demo` and `--snapshot` use synthetic
@@ -72,34 +72,25 @@ compositor, scale factor, input method, Slint version and result.
 If a toolkit defect blocks a check, reduce it to a standalone reproduction
 before building more on top of it.
 
-## Crypto module
+## Protocol and crypto
 
-The crypto module comes from the installed LINE for Chrome extension
-(`ophjlpahpchlmihnnnihgmmeilfjmjjc`). Startup searches Chrome and Chromium
-profiles under `$XDG_CONFIG_HOME` (default `$HOME/.config`) and selects the
-newest manifest version across all profiles; the module is
-`static/js/ltsm.wasm` under that extension root. The manifest's `version` is
-used for signing, headers and receive URLs. `--wasm` and `--client-version`
-are developer overrides.
-
-Right after instantiation the host probes the required embind classes,
-constructors, methods and functions. A missing one gives "LINE for Chrome
-<ver> changed its crypto module (missing <name>); this app doesn't support it
-yet" on sign-in, in the connection strip and in the log. No extension gives
-"Install LINE for Chrome — this app uses its crypto module" with the searched
-locations. Sessions do not depend on the module build. See
-[core-model.md](core-model.md#crypto-boundary) for runtime ownership.
+閃 speaks LINE's native PC LEGY Thrift Compact protocol (`DESKTOPMAC`) directly
+over HTTPS to `legy.line-apps.com` with pure-Rust end-to-end encryption (Letter
+Sealing V1/V2, X25519, AES-256-GCM/CBC/CTR, HKDF-SHA256, HMAC-SHA256). No
+browser, Chrome extension, or external crypto module is required.
+`--client-version` is a developer override. See
+[core-model.md](core-model.md#crypto) for details.
 
 ## Workers
 
 The UI thread owns Slint models and text editing and never does network,
 decryption or decoding work. Private keys, tokens and media keys stay on
-background workers. Never move a wasmi store between threads.
+background workers.
 
-The stream thread borrows authorisation from the net thread and asks it to
-refresh tokens; it never instantiates WASM. Missing device keys, RPC errors
-and parse errors fail only their item. The latest peer and group keys are
-fetched per send; key-ID data and channels are cached.
+The sync thread runs `/SYNC4` long-polling, borrows authorisation from the net
+thread, and asks it to refresh tokens on authentication expiry. Missing device
+keys, RPC errors and parse errors fail only their item. The latest peer and
+group keys are fetched per send; key-ID data and channels are cached.
 
 Three asset threads share one asset HTTP client and the thumbnail cache. Three
 slots let visible images overlap while bounding simultaneous encoded
@@ -123,7 +114,7 @@ app closed; they are never resent automatically. Our own echo (operation 25 or
 
 ## Transport
 
-RPC, SSE and media use separate hyper 1 HTTP/1 clients with verified rustls
+RPC, sync and media use separate hyper 1 HTTP/1 clients with verified rustls
 (ring, WebPKI roots). One process-wide executor thread drives connections;
 blocking callers wait on request futures. Each client keeps at most one idle
 connection per host for 15 seconds. Only a request that hyper returns unsent
@@ -144,12 +135,10 @@ and the 16 MiB download cap apply before decoding. Proxy selection uses
 supports Basic credentials. An applicable proxy with any scheme other than
 `http` is a configuration error and is never bypassed.
 
-SSE uses a fresh connection. HTTP 200 opens the stream regardless of content
-type; 401/403 enter the token refresh path. The ping watchdog (30 seconds)
-counts only time spent waiting for body bytes, and only a decoded ping resets
-it; expiry or a read error restarts the stream. Raw lines and decoder frames
-are capped at 1 MiB each, so buffering stays bounded even for unterminated
-lines. Do not add an async runtime, a browser process or JavaScript.
+Sync uses `/SYNC4` long-polling with a 60-second poll timeout and its own
+HTTP client pool; authentication failures (TalkException 119) enter the token
+refresh path, and transient errors back off exponentially from 2 to 60 seconds.
+Do not add an async runtime, a browser process or JavaScript.
 
 ## Error reporting
 

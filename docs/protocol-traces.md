@@ -1,13 +1,19 @@
-# Protocol traces (LINE Chrome 3.7.2, 2026-10-18)
+# Protocol traces (historical LINE Chrome 3.7.2 reference, 2026-10-18)
 
-The LINE for Chrome protocol as 閃 implements it: shapes captured from the
-extension and call shapes read from its public `main.js`. Captures were taken
-live from a manually driven extension with `tools/capture-line-protocol.mjs`
-(two passes). Shapes only: `<str:N>` is a string of N characters, `<digits:N>`
+閃 now speaks LINE's native PC LEGY Thrift Compact protocol (`DESKTOPMAC`)
+directly over HTTPS to `https://legy.line-apps.com` (`/S4`, `/SYNC4`, `/RE4`,
+`/TSHOP4`, `/RS4`, `/EXT/auth/tokenrefresh/v1`, `/acct/lgn/sq/v1`, and
+`/acct/lp/lgn/sq/v1`; see `src/client/wire.rs`, `src/client/thrift.rs`, and
+`src/client/pairing.rs`).
+
+The Chrome 3.7.2 traces below are kept as historical reference for shared LINE
+Talk/Shop/Relation/OBS/chat-event/Flex payload semantics captured from the
+extension (shapes only: `<str:N>` is a string of N characters, `<digits:N>`
 a numeric string, `<num>` a large number, `<mid>`/44-character strings are
-opaque encrypted MIDs as returned by the API. Raw traces and reference
-screenshots contain account content and are not in the repository. All RPCs are `POST https://line-chrome-gw.line-apps.com/api/talk/thrift/<Service>/<method>`
-with a JSON array body, unless a full URL is given; responses are
+opaque encrypted MIDs as returned by the API). Raw traces and reference
+screenshots contain account content and are not in the repository. In those
+historical Chrome captures, RPCs were `POST https://line-chrome-gw.line-apps.com/api/talk/thrift/<Service>/<method>`
+with a JSON array body, unless a full URL is given; responses were
 `{"code":0,"message":"OK","data":…}`. Method names hidden by the first pass
 were recovered from the extension's own path table (`SD("…")` in `main.js`).
 
@@ -324,11 +330,6 @@ Read from the extension's public `static/js/main.js`, `static/css` and
   (image CSS: block, width 100%). Unknown fixed types use the extension's
   bundled fallback icon. Paid reactions take a separate `CD` URL path,
   with animation reloads when applicable. Chips open the reactor list.
-- 閃 resolves the newest installed extension through the crypto discovery
-  path and reads `static/media/icon_*_32x32.*.svg` at runtime. The picker and
-  the chips both use the chip SVG at 20 px, so their artwork is identical.
-  Missing or unreadable artwork falls back to an emoji. No LINE images are
-  copied into the repository or cache; tests use synthetic package
-  directories. A reinstall or upgrade takes effect on the next launch.
-  As in the extension, a chip opens the list of who reacted, with "Remove
-  your reaction" under your own reaction.
+- In 閃, predefined reactions render with colour emoji (paid reactions fetch
+  their artwork) and a chip opens the list of who reacted, with "Remove your
+  reaction" under your own reaction.

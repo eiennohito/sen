@@ -1140,12 +1140,8 @@ fn setup_mixed_virtual_chat() -> (
     let asset = sen::backend::FakeBackend::asset(false);
     let rows: Vec<_> = (0..78_usize)
         .map(|i| {
-            let mut m = sen::backend::FakeBackend::message(
-                "mixed-media",
-                8001 + i as i64,
-                "",
-                i % 3 == 0,
-            );
+            let mut m =
+                sen::backend::FakeBackend::message("mixed-media", 8001 + i as i64, "", i % 3 == 0);
             m.sender_id = if m.outgoing {
                 "self".into()
             } else {
@@ -1296,7 +1292,10 @@ fn virtual_scrollbar_drag_is_monotonic_across_mixed_media() {
 
         let mut prev_thumb_y = history_thumb().absolute_position().y;
         let mut prev_row = top_row();
-        assert!(prev_row > 60, "expected to start near bottom, got row {prev_row}");
+        assert!(
+            prev_row > 60,
+            "expected to start near bottom, got row {prev_row}"
+        );
 
         let steps = 40;
         for step in 1..=steps {
@@ -1772,27 +1771,26 @@ fn photos_and_stickers_align_flush_with_bubbles_and_timestamps() {
             time: time.into(),
             ..Default::default()
         };
-        let media_row = |id: &str,
-                         kind: MessageKind,
-                         outgoing: bool,
-                         time: &str,
-                         pic: Option<slint::Image>| MessageRow {
-            id: id.into(),
-            kind,
-            body: if kind == MessageKind::Sticker {
-                "Sticker · [sticker]".into()
-            } else {
-                "Photo".into()
-            },
-            image_key: id.into(),
-            outgoing,
-            run_position: RunPosition::Single,
-            clock: "12:00".into(),
-            time: time.into(),
-            has_picture: pic.is_some(),
-            picture: pic.unwrap_or_default(),
-            ..Default::default()
-        };
+        let media_row =
+            |id: &str, kind: MessageKind, outgoing: bool, time: &str, pic: Option<slint::Image>| {
+                MessageRow {
+                    id: id.into(),
+                    kind,
+                    body: if kind == MessageKind::Sticker {
+                        "Sticker · [sticker]".into()
+                    } else {
+                        "Photo".into()
+                    },
+                    image_key: id.into(),
+                    outgoing,
+                    run_position: RunPosition::Single,
+                    clock: "12:00".into(),
+                    time: time.into(),
+                    has_picture: pic.is_some(),
+                    picture: pic.unwrap_or_default(),
+                    ..Default::default()
+                }
+            };
 
         let rows = Rc::new(slint::VecModel::from(vec![
             text_row("in-text", "Incoming text", false, "t-in-text"),
@@ -1810,7 +1808,13 @@ fn photos_and_stickers_align_flush_with_bubbles_and_timestamps() {
                 "t-in-port",
                 Some(portrait.clone()),
             ),
-            media_row("in-sticker", MessageKind::Sticker, false, "t-in-sticker", None),
+            media_row(
+                "in-sticker",
+                MessageKind::Sticker,
+                false,
+                "t-in-sticker",
+                None,
+            ),
             text_row("out-text", "Outgoing text", true, "t-out-text"),
             media_row(
                 "out-port",
@@ -1900,7 +1904,8 @@ fn photos_and_stickers_align_flush_with_bubbles_and_timestamps() {
 
         // Outgoing time-content includes a 16px delivery icon + 2px spacing after the Text.
         let in_text_ts = &by_label("t-in-text")[0];
-        let in_text_gap = in_text_ts.absolute_position().x - (in_bubble_left + in_text.size().width + 24.0);
+        let in_text_gap =
+            in_text_ts.absolute_position().x - (in_bubble_left + in_text.size().width + 24.0);
         let out_text_ts = &by_label("t-out-text")[0];
         let out_text_gap = (out_bubble_right - (out_text.size().width + 24.0))
             - (out_text_ts.absolute_position().x + out_text_ts.size().width);

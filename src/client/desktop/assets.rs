@@ -218,7 +218,9 @@ impl Asset {
         let (preview, original) = match base.rsplit_once('/') {
             Some((prefix, last))
                 if matches!(last, "240" | "300" | "460" | "700" | "1040")
-                    && prefix.split_once("://").is_some_and(|(_, rest)| rest.contains('/')) =>
+                    && prefix
+                        .split_once("://")
+                        .is_some_and(|(_, rest)| rest.contains('/')) =>
             {
                 (base.to_owned(), format!("{prefix}/1040"))
             }
@@ -684,7 +686,11 @@ impl ImageCache {
             if let Ok(meta) = entry.metadata() {
                 let size = meta.len();
                 total += size;
-                live.push((path, size, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+                live.push((
+                    path,
+                    size,
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                ));
             }
         }
         if total > SCALED_LIMIT {
@@ -1441,8 +1447,7 @@ mod tests {
                 "https://manager.line-scdn.net/id/base/1040",
             ),
         ] {
-            let asset =
-                Asset::rich(&json!({"contentMetadata": {"DOWNLOAD_URL": input}})).unwrap();
+            let asset = Asset::rich(&json!({"contentMetadata": {"DOWNLOAD_URL": input}})).unwrap();
             assert_eq!(asset.kind(), "photo");
             assert_eq!(asset.url, preview);
             assert_eq!(asset.failure(), None);
@@ -1485,13 +1490,15 @@ mod tests {
         let large_new = scaled_cache_path(&raw, 96, 96, "vh").unwrap();
         let half_plus = (SCALED_LIMIT / 2 + 1024) as usize;
         fs::write(&large_old, vec![1u8; half_plus])?;
-        OpenOptions::new()
-            .write(true)
-            .open(&large_old)?
-            .set_times(fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1)))?;
+        OpenOptions::new().write(true).open(&large_old)?.set_times(
+            fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
+        )?;
         fs::write(&large_new, vec![2u8; half_plus])?;
         let _reopened = ImageCache::new(root.path(), "synthetic")?;
-        assert!(!large_old.exists(), "oldest over-budget sidecar must be removed");
+        assert!(
+            !large_old.exists(),
+            "oldest over-budget sidecar must be removed"
+        );
         assert!(large_new.is_file(), "newest sidecar must be kept");
         Ok(())
     }

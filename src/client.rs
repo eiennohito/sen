@@ -1,12 +1,10 @@
 //! Native PC LEGY Thrift client protocol (`DESKTOPMAC`).
-//! Pure-Rust X25519 / Letter Sealing V1 & V2, Apache Thrift Compact, LEGY encryption, and QR encoding.
+//! Pure-Rust X25519 / Letter Sealing V1 & V2, Apache Thrift Compact, and QR encoding.
 pub mod crypto;
 pub mod desktop;
 mod e2ee;
 pub mod emoji_font;
 pub mod error;
-#[cfg(feature = "harness")]
-pub mod harness;
 pub mod http;
 pub mod legy;
 pub mod operation;
@@ -16,14 +14,10 @@ pub mod thrift;
 pub mod wire;
 
 use crate::client::thrift::{Reply, TStruct, TStructExt, TValue};
-#[cfg(feature = "harness")]
-use crate::runtime::{Call, Runtime};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use error::RpcError;
 use serde_json::{Value, json};
-#[cfg(feature = "harness")]
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -134,7 +128,6 @@ pub(crate) fn private_directory(path: &Path) -> Result<()> {
 
 pub(crate) struct Api {
     pub(in crate::client) http: http::Transport,
-    pub(in crate::client) legy: legy::LegyCipher,
     key_cache: std::collections::HashMap<String, Value>,
     channels: std::collections::HashMap<e2ee::Channel, ([u8; 32], u64)>,
     channel_tick: u64,
@@ -146,7 +139,6 @@ impl Api {
     pub(crate) fn new(client_version: &str) -> Result<Self> {
         Ok(Self {
             http: http::Transport::new(client_version)?,
-            legy: legy::LegyCipher::new()?,
             key_cache: Default::default(),
             channels: Default::default(),
             channel_tick: 0,
@@ -190,61 +182,22 @@ impl Api {
         timeout: Duration,
     ) -> Result<TValue> {
         let payload = thrift::write_call(method, args);
+        let mut headers = vec![
+            ("content-type", "application/x-thrift"),
+            ("accept", "application/x-thrift"),
+            ("x-line-application", self.http.application.as_str()),
+            ("user-agent", self.http.user_agent.as_str()),
+            ("x-lal", "en_US"),
+            ("x-lpv", "1"),
+            ("x-lhm", "POST"),
+        ];
+        if !access_token.is_empty() {
+            headers.push(("x-line-access", legy::resolve_access_token(access_token)));
+        }
+        headers.extend_from_slice(extra_headers);
         let (http_status, resp_headers, body) =
-            if legy::uses_encrypted_transport(path, access_token) {
-                let wrapped = self.legy.encrypt_request(path, access_token, &payload);
-                let outer_headers = [
-                    ("x-line-application", self.http.application.as_str()),
-                    ("x-le", "7"),
-                    ("x-lap", legy::LEGY_LAP),
-                    ("x-lpv", "1"),
-                    ("x-lcs", self.legy.x_lcs()),
-                    ("user-agent", self.http.user_agent.as_str()),
-                    ("content-type", "application/x-thrift"),
-                    ("x-lal", "en_US"),
-                    ("x-lhm", "POST"),
-                    ("accept", "*/*"),
-                ];
-                let (status, outer_resp_headers, resp_bytes) = self.http.request_bytes(
-                    &self.http.enc_url,
-                    bytes::Bytes::from(wrapped),
-                    &outer_headers,
-                    timeout,
-                )?;
-                let (inner_headers, inner_body) = self.legy.decrypt_response(&resp_bytes)?;
-                let mut merged = outer_resp_headers;
-                for (k, v) in inner_headers {
-                    if let (Ok(name), Ok(val)) = (
-                        hyper::header::HeaderName::from_bytes(k.as_bytes()),
-                        hyper::header::HeaderValue::from_str(&v),
-                    ) {
-                        merged.insert(name, val);
-                    }
-                }
-                let inner_status = merged
-                    .get("x-lc")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u16>().ok())
-                    .filter(|&c| c != 200)
-                    .unwrap_or(status);
-                (inner_status, merged, inner_body)
-            } else {
-                let mut headers = vec![
-                    ("content-type", "application/x-thrift"),
-                    ("accept", "application/x-thrift"),
-                    ("x-line-application", self.http.application.as_str()),
-                    ("user-agent", self.http.user_agent.as_str()),
-                    ("x-lal", "en_US"),
-                    ("x-lpv", "1"),
-                    ("x-lhm", "POST"),
-                ];
-                if !access_token.is_empty() {
-                    headers.push(("x-line-access", legy::resolve_access_token(access_token)));
-                }
-                headers.extend_from_slice(extra_headers);
-                self.http
-                    .request_bytes(path, bytes::Bytes::from(payload), &headers, timeout)?
-            };
+            self.http
+                .request_bytes(path, bytes::Bytes::from(payload), &headers, timeout)?;
 
         if let Some(next_token) = resp_headers
             .get("x-line-next-access")
@@ -554,43 +507,6 @@ impl NetworkActivity {
     pub(crate) fn touched(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
-}
-
-#[cfg(feature = "harness")]
-pub const TOKEN: &str = "wODdrvWqmdP4Zliay-iF3cz3KZcK0ekrial868apg06TXeCo7A1hIQO0ESElHg6D";
-
-#[cfg(feature = "harness")]
-pub struct SigningKey {
-    hmac: u32,
-    derived: u32,
-}
-#[cfg(feature = "harness")]
-impl SigningKey {
-    pub fn destroy(self, rt: &mut Runtime) -> Result<()> {
-        rt.destroy("Hmac", self.hmac)?;
-        rt.destroy("SecureKey", self.derived)
-    }
-}
-#[cfg(feature = "harness")]
-pub fn signing_key(rt: &mut Runtime, access: &str, client_version: &str) -> Result<SigningKey> {
-    let token = rt.string(TOKEN)?;
-    let sk = rt.static_call(Call::SecureKeyLoadToken, &[token])?;
-    rt.free_string(token)?;
-    let cv = rt.bytes(&Sha256::digest(client_version.as_bytes()));
-    let at = rt.bytes(&Sha256::digest(access.as_bytes()));
-    let dk = rt.method(Call::SecureKeyDeriveKey, sk, &[cv, at])?;
-    rt.release(cv)?;
-    rt.release(at)?;
-    let hmac = rt.construct(Call::HmacNew, &[dk as u64])?;
-    rt.destroy("SecureKey", sk)?;
-    Ok(SigningKey { hmac, derived: dk })
-}
-#[cfg(feature = "harness")]
-pub fn sign(rt: &mut Runtime, key: &SigningKey, path: &str, body: &str) -> Result<String> {
-    let msg = rt.bytes(format!("{path}{body}").as_bytes());
-    let out = rt.method(Call::HmacDigest, key.hmac, &[msg])?;
-    rt.release(msg)?;
-    Ok(STANDARD.encode(rt.output(out)?))
 }
 
 #[cfg(test)]

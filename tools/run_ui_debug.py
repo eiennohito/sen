@@ -25,7 +25,7 @@ def launch_demo(binary, port, arguments=(), log=None):
         raise ValueError('use an unprivileged MCP port')
     if not shutil.which('dbus-run-session'):
         raise RuntimeError('dbus-run-session is required for the private headless session')
-    if any(value in ('--state', '--wasm') for value in arguments):
+    if '--state' in arguments:
         raise ValueError('this launcher accepts offline demo arguments only')
     arguments = ['--demo', '--demo-size', '980x720', *arguments, '--debug-background']
     environment = os.environ.copy()

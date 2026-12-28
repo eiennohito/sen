@@ -55,10 +55,9 @@ pub fn parse(message: &Value) -> Content {
             .or_else(|| scenes.get("scene1"))
             .or_else(|| scenes.values().next());
         let actions = markup["actions"].as_object();
-        if let (Some(listeners), Some(actions)) = (
-            scene.and_then(|s| s["listeners"].as_array()),
-            actions,
-        ) {
+        if let (Some(listeners), Some(actions)) =
+            (scene.and_then(|s| s["listeners"].as_array()), actions)
+        {
             for listener in listeners {
                 if areas.len() >= MAX_AREAS {
                     break;

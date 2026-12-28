@@ -3,7 +3,6 @@ use crate::*;
 pub(crate) fn start(
     locations: sen::locations::Locations,
     client_version: Option<String>,
-    wasm_override: Option<std::path::PathBuf>,
     #[cfg(feature = "demo")] dev_args: dev::demo::Args,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "demo"))]
@@ -39,7 +38,6 @@ pub(crate) fn start(
             move || {
                 LineBackend::open_local(
                     &locations.session,
-                    wasm_override.clone(),
                     &locations.cache,
                     client_version.clone(),
                 )

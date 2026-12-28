@@ -100,7 +100,12 @@ impl VirtualScroll {
         self.total_height
     }
 
-    pub(crate) fn record_height(&mut self, index: usize, height: f32, dragging: bool) -> Option<f32> {
+    pub(crate) fn record_height(
+        &mut self,
+        index: usize,
+        height: f32,
+        dragging: bool,
+    ) -> Option<f32> {
         if index >= self.keys.len() || height <= 0.0 {
             return None;
         }
@@ -173,7 +178,10 @@ impl VirtualScroll {
     }
 
     pub(crate) fn finish_seek_if_moved(&mut self, content_y: f32) {
-        if self.seeking.is_some_and(|s| (s.from_y - content_y).abs() > 0.5) {
+        if self
+            .seeking
+            .is_some_and(|s| (s.from_y - content_y).abs() > 0.5)
+        {
             self.seeking = None;
         }
     }
@@ -425,13 +433,17 @@ mod tests {
 
         vs.top_enter(75, 0.0, rows[75].1, true);
         match vs.scrub(0.1, vh, -5000.0, total) {
-            Some(ScrubAction::SeekRow(row)) => assert!(row < 30, "expected row near top, got {row}"),
+            Some(ScrubAction::SeekRow(row)) => {
+                assert!(row < 30, "expected row near top, got {row}")
+            }
             other => panic!("expected SeekRow, got {other:?}"),
         }
 
         vs.top_enter(2, 0.0, rows[2].1, true);
         match vs.scrub(0.85, vh, -100.0, total) {
-            Some(ScrubAction::SeekRow(row)) => assert!(row > 60, "expected row near bottom, got {row}"),
+            Some(ScrubAction::SeekRow(row)) => {
+                assert!(row > 60, "expected row near bottom, got {row}")
+            }
             other => panic!("expected SeekRow, got {other:?}"),
         }
     }

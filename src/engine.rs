@@ -587,7 +587,7 @@ impl Worker {
             wake();
         }
     }
-    /// Open the store before initializing credentials, WASM, or asset caches.
+    /// Open the store before initializing credentials, crypto, or asset caches.
     pub fn start<B: Backend + 'static>(
         location: StoreLocation,
         mut open: impl FnMut() -> anyhow::Result<B> + Send + 'static,

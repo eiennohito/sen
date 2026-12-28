@@ -26,9 +26,9 @@ impl ViewerTexture {
         if orig_w == 0 || orig_h == 0 {
             return None;
         }
-        let has_alpha = rgba.as_raw().chunks_exact(4).any(|p| p[3] < 255);
+        let has_alpha = rgba.as_raw().as_chunks::<4>().0.iter().any(|p| p[3] < 255);
         if has_alpha {
-            for p in rgba.as_mut().chunks_exact_mut(4) {
+            for p in rgba.as_mut().as_chunks_mut::<4>().0 {
                 let a = u32::from(p[3]);
                 if a < 255 {
                     p[0] = ((u32::from(p[0]) * a + 127) / 255) as u8;
@@ -218,7 +218,12 @@ fn sample_nearest(src: &RgbaImage, u: f32, v: f32) -> [f32; 4] {
     let y = (v.floor() as i32).clamp(0, h as i32 - 1) as usize;
     let i = (y * w as usize + x) * 4;
     let raw = src.as_raw();
-    [raw[i] as f32, raw[i + 1] as f32, raw[i + 2] as f32, raw[i + 3] as f32]
+    [
+        raw[i] as f32,
+        raw[i + 1] as f32,
+        raw[i + 2] as f32,
+        raw[i + 3] as f32,
+    ]
 }
 
 #[inline]
@@ -255,10 +260,22 @@ fn sample_bilinear(src: &RgbaImage, u: f32, v: f32) -> [f32; 4] {
     let w01 = (1.0 - fx) * fy;
     let w11 = fx * fy;
     [
-        raw[i00] as f32 * w00 + raw[i10] as f32 * w10 + raw[i01] as f32 * w01 + raw[i11] as f32 * w11,
-        raw[i00 + 1] as f32 * w00 + raw[i10 + 1] as f32 * w10 + raw[i01 + 1] as f32 * w01 + raw[i11 + 1] as f32 * w11,
-        raw[i00 + 2] as f32 * w00 + raw[i10 + 2] as f32 * w10 + raw[i01 + 2] as f32 * w01 + raw[i11 + 2] as f32 * w11,
-        raw[i00 + 3] as f32 * w00 + raw[i10 + 3] as f32 * w10 + raw[i01 + 3] as f32 * w01 + raw[i11 + 3] as f32 * w11,
+        raw[i00] as f32 * w00
+            + raw[i10] as f32 * w10
+            + raw[i01] as f32 * w01
+            + raw[i11] as f32 * w11,
+        raw[i00 + 1] as f32 * w00
+            + raw[i10 + 1] as f32 * w10
+            + raw[i01 + 1] as f32 * w01
+            + raw[i11 + 1] as f32 * w11,
+        raw[i00 + 2] as f32 * w00
+            + raw[i10 + 2] as f32 * w10
+            + raw[i01 + 2] as f32 * w01
+            + raw[i11 + 2] as f32 * w11,
+        raw[i00 + 3] as f32 * w00
+            + raw[i10 + 3] as f32 * w10
+            + raw[i01 + 3] as f32 * w01
+            + raw[i11 + 3] as f32 * w11,
     ]
 }
 
@@ -279,8 +296,13 @@ mod tests {
         assert_eq!(tex.levels[2].dimensions(), (256, 256));
 
         // Fit into 256x256 at 1x: mipmap averages checkerboard to ~128 gray instead of aliasing.
-        let frame = tex.render_viewport(256.0, 256.0, 1.0, 1.0, 0.0, 0.0).unwrap();
-        assert_eq!((frame.image.size().width, frame.image.size().height), (256, 256));
+        let frame = tex
+            .render_viewport(256.0, 256.0, 1.0, 1.0, 0.0, 0.0)
+            .unwrap();
+        assert_eq!(
+            (frame.image.size().width, frame.image.size().height),
+            (256, 256)
+        );
         let buf = frame.image.to_rgba8().unwrap();
         for p in buf.as_slice() {
             assert!(
@@ -290,19 +312,34 @@ mod tests {
         }
 
         // 2x HiDPI renders 512x512 physical pixels for the same logical viewport.
-        let hidpi = tex.render_viewport(256.0, 256.0, 2.0, 1.0, 0.0, 0.0).unwrap();
-        assert_eq!((hidpi.image.size().width, hidpi.image.size().height), (512, 512));
+        let hidpi = tex
+            .render_viewport(256.0, 256.0, 2.0, 1.0, 0.0, 0.0)
+            .unwrap();
+        assert_eq!(
+            (hidpi.image.size().width, hidpi.image.size().height),
+            (512, 512)
+        );
 
         // Zoomed-in + panned viewport never panics or exceeds viewport bounds.
-        let zoomed = tex.render_viewport(200.0, 150.0, 1.5, 4.0, 999.0, -999.0).unwrap();
-        assert_eq!((zoomed.image.size().width, zoomed.image.size().height), (300, 225));
+        let zoomed = tex
+            .render_viewport(200.0, 150.0, 1.5, 4.0, 999.0, -999.0)
+            .unwrap();
+        assert_eq!(
+            (zoomed.image.size().width, zoomed.image.size().height),
+            (300, 225)
+        );
         assert!((zoomed.x - 0.0).abs() < 0.01);
         assert!((zoomed.y - 0.0).abs() < 0.01);
         assert!((zoomed.width - 200.0).abs() < 0.01);
         assert!((zoomed.height - 150.0).abs() < 0.01);
 
         // Deep >6x zoom uses nearest-neighbor cleanly.
-        let deep = tex.render_viewport(256.0, 256.0, 1.0, 32.0, 0.0, 0.0).unwrap();
-        assert_eq!((deep.image.size().width, deep.image.size().height), (256, 256));
+        let deep = tex
+            .render_viewport(256.0, 256.0, 1.0, 32.0, 0.0, 0.0)
+            .unwrap();
+        assert_eq!(
+            (deep.image.size().width, deep.image.size().height),
+            (256, 256)
+        );
     }
 }

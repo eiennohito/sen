@@ -235,9 +235,10 @@ buttons, the cover band in a 25 % `accent` tint, and so on. Panel 320 px,
     card;
   - a status line under it ("Preparing sign-in…", "Waiting for your phone…",
     "Enter 1234 on your phone", "Signing in…" after phone approval, "Signed in").
-- A primary Start / Try again button, and a text button Back.
+- A primary Show QR code / Try again button, and a text button Back (or Cancel
+  while signing in).
 - One `text-secondary` caveat line under the buttons: "Signing in here signs
-  LINE out in Chrome."
+  out LINE on another PC."
 - No mention of encrypted drafts, sessions or device slots.
 
 **Empty states.** Centred in the pane: a 48 px icon in `text-secondary`, one
@@ -253,7 +254,7 @@ line in `text`, and optionally one line in `text-secondary`.
 reaction button beside the content-width time, and the context menu has React.
 Either opens a horizontal popover above the bubble: radius 20, `bg`, the menu
 border, six 32 px reaction buttons (NICE, LOVE, FUN, AMAZING, SAD, OMG) with
-20 px artwork from the installed extension, or emoji when it is missing. The
+20 px colour emoji (paid reactions show their fetched artwork). The
 current own reaction gets a `surface-selected` circle. Picking it again
 cancels the reaction (`cancelReaction`). Under the bubble each reaction type
 is a 28 px chip (`bg`, 1 px `divider`; own: selection fill and `accent`

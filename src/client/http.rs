@@ -315,7 +315,6 @@ pub(crate) struct Transport {
     pub(in crate::client) application: String,
     pub(in crate::client) user_agent: String,
     base: String,
-    pub(in crate::client) enc_url: String,
     runtime: &'static Runtime,
     tls: TlsConnector,
     proxy: Option<Proxy>,
@@ -331,18 +330,11 @@ impl Transport {
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        Self::configured(
-            client_version,
-            BASE.into(),
-            super::legy::LEGY_ENC_URL.into(),
-            Proxy::environment()?,
-            roots,
-        )
+        Self::configured(client_version, BASE.into(), Proxy::environment()?, roots)
     }
     fn configured(
         client_version: &str,
         base: String,
-        enc_url: String,
         proxy: Option<Proxy>,
         roots: rustls::RootCertStore,
     ) -> Result<Self> {
@@ -358,7 +350,6 @@ impl Transport {
             application: super::application_header(client_version),
             user_agent: format!("Line/{client_version}"),
             base,
-            enc_url,
             runtime: Runtime::shared()?,
             tls: TlsConnector::from(Arc::new(config)),
             proxy,
@@ -663,10 +654,7 @@ impl Transport {
             ensure!(!url_or_path.contains(['\r', '\n']), "invalid request path");
             format!("{}{url_or_path}", self.base)
         } else {
-            ensure!(
-                url_or_path == self.enc_url || url_or_path.starts_with(&self.base),
-                "unsupported RPC URL"
-            );
+            ensure!(url_or_path.starts_with(&self.base), "unsupported RPC URL");
             url_or_path.to_owned()
         };
         let mut options = SendOptions::request(timeout, self.config.connect);
@@ -883,15 +871,8 @@ impl Transport {
     }
     #[cfg(test)]
     pub(in crate::client) fn local(client_version: &str, base: String) -> Self {
-        let enc_url = format!("{base}/enc");
-        let mut transport = Self::configured(
-            client_version,
-            base,
-            enc_url,
-            None,
-            rustls::RootCertStore::empty(),
-        )
-        .unwrap();
+        let mut transport =
+            Self::configured(client_version, base, None, rustls::RootCertStore::empty()).unwrap();
         transport.config.allow_http = true;
         transport
     }

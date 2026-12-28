@@ -187,14 +187,23 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
             d.sender.send(intent);
         }
     });
-    global_callback!(ui, actions, G, on_virtual_row_height, |ui, d, index, height| {
-        let Ok(index) = usize::try_from(index) else {
-            return;
-        };
-        let dragging = ui.global::<G>().get_reading().dragging;
-        let total = d.history.virtual_scroll.record_height(index, height, dragging);
-        publish_scroll(&ui, d, total);
-    });
+    global_callback!(
+        ui,
+        actions,
+        G,
+        on_virtual_row_height,
+        |ui, d, index, height| {
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            let dragging = ui.global::<G>().get_reading().dragging;
+            let total = d
+                .history
+                .virtual_scroll
+                .record_height(index, height, dragging);
+            publish_scroll(&ui, d, total);
+        }
+    );
     global_callback!(
         ui,
         actions,
@@ -238,9 +247,7 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
         ) {
             match action {
                 crate::history_scroll::ScrubAction::SetOffset(y) => g.set_history_y(y),
-                crate::history_scroll::ScrubAction::SeekRow(row) => {
-                    ui.invoke_history_seek_row(row)
-                }
+                crate::history_scroll::ScrubAction::SeekRow(row) => ui.invoke_history_seek_row(row),
             }
         }
     });

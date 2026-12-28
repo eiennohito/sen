@@ -103,7 +103,10 @@ pub(crate) fn rendered_text(row: &MessageRow) -> String {
 
 pub(crate) fn decorate_message(row: &mut MessageRow) {
     let rendered = rendered_text(row);
-    if !matches!(row.kind, crate::MessageKind::Flex | crate::MessageKind::Rich) {
+    if !matches!(
+        row.kind,
+        crate::MessageKind::Flex | crate::MessageKind::Rich
+    ) {
         row.links = ModelRc::new(VecModel::from(
             detect(&rendered)
                 .into_iter()

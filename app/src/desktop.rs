@@ -56,8 +56,8 @@ impl Desktop {
         let scale = ui.window().scale_factor();
         ui.global::<ShellState>().set_device_scale(scale);
         let text_size = ui.global::<SettingsState>().get_text_size().max(13);
-        let rescaled = self.presenter.images.set_scale(scale)
-            | self.presenter.images.set_text_size(text_size);
+        let rescaled =
+            self.presenter.images.set_scale(scale) | self.presenter.images.set_text_size(text_size);
         if rescaled {
             self.presenter.refresh_scaled_images(ui, &self.state);
         }

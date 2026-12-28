@@ -407,19 +407,19 @@ def check_signed_out():
         click("Sign in")
         screenshot(section.lower() + "-before-start")
         assert not any(item.get("accessibleRole") == "Image" and "QR code" in item.get("accessibleLabel", "") for item in tree())
-        click("Start")
-        wait_for(lambda: element("Scan this QR code with LINE on your phone", "Image"), "QR did not arrive after Start")
+        click("Show QR code")
+        wait_for(lambda: element("Scan this QR code with LINE on your phone", "Image"), "QR did not arrive after Show QR code")
         screenshot(section.lower() + "-qr")
-        click("Back")
+        click("Cancel")
         click("Cancel sign-in")
-        wait_for(lambda: any(item.get("accessibleLabel") == "Not signed in" for item in tree()), "Back did not cancel pairing")
+        wait_for(lambda: any(item.get("accessibleLabel") == "Not signed in" for item in tree()), "Cancel did not cancel pairing")
     click("Chats")
     key("\uf70f")
     wait_element("Synthetic interaction scenarios", "Text")
     call("click_element", elementHandle=scenario_action("Sign-in keyring failure")["handle"])
     click("Sign in")
-    click("Start")
-    wait_element("Unlock your keyring (KWallet/GNOME Keyring) and try again. Ensure Secret Service is running with a default keyring.", "Text")
+    click("Show QR code")
+    wait_element("Unlock your desktop keyring (KWallet or GNOME Keyring) and ensure Secret Service is running.", "Text")
     assert not any("Local data could not be saved" in item.get("accessibleLabel", "") for item in tree())
     click("Back")
     click("Settings")
@@ -432,20 +432,6 @@ def check_signed_out():
     assert element("About", "Tab").get("accessibleItemSelected"), "About section did not open"
     assert all(item.get("accessibleLabel") for item in tree() if item.get("accessibleRole") == "Button"), "About has an unlabelled button"
     screenshot("settings-about")
-
-
-def check_missing_module():
-    click("Sign in")
-    message = "Can't load the LINE crypto module at /demo/crypto.wasm. Check LINE for Chrome or the developer override."
-    wait_element(message, "Text")
-    wait_element("Sign-in needs a supported LINE for Chrome installation.", "Text")
-    for _ in range(2):
-        click("Check again")
-        wait_element(message, "Text")
-        wait_element("Check again", "Button")
-        assert not any(item.get("accessibleRole") == "Image" and "QR code" in item.get("accessibleLabel", "") for item in tree())
-    click("Back")
-    wait_element("Not signed in", "Text")
 
 
 def focus_label():
@@ -1162,16 +1148,16 @@ def check_auth_recovery():
     key("\uf709")  # F6 enters sign-in recovery.
     assert is_focused(element("Sign in again", "Button"))
     key("\n")
-    assert any("Signing in here signs LINE out in Chrome." in item.get("accessibleLabel", "") for item in tree())
-    assert is_focused(element("Start", "Button"))
+    assert any("Signing in here signs out LINE on another PC." in item.get("accessibleLabel", "") for item in tree())
+    assert is_focused(element("Show QR code", "Button"))
     key("\x1b")
     assert is_focused(element("Sign in again", "Button"))
     assert wait_element("Message draft", "TextInput").get("accessibleValue") == before, "sign-in dismissal changed the draft"
     key("\t")
     assert is_focused(element("Message history", "List"))
     click("Sign in again", "Button")
-    click("Start", "Button")
-    wait_for(lambda: any("LINE refused sign-in" in item.get("accessibleLabel", "") for item in tree()), "synthetic sign-in did not report its failure", timeout=3)
+    click("Show QR code", "Button")
+    wait_for(lambda: any("LINE rejected the sign-in request" in item.get("accessibleLabel", "") for item in tree()), "synthetic sign-in did not report its failure", timeout=3)
     key("\x1b")
     assert is_focused(element("Sign in again", "Button"))
     assert wait_element("Message draft", "TextInput").get("accessibleValue") == before, "failed sign-in changed the draft"
@@ -1895,7 +1881,6 @@ GROUPS = {
     'detail-stack': check_detail_stack,
     'auth-recovery': check_auth_recovery,
     'signed-out': check_signed_out,
-    'missing-module': check_missing_module,
 }
 WIDE_GROUPS = ('smoke', 'layers', 'focus', 'friends', 'scenarios', 'own-profile')
 
@@ -1983,12 +1968,12 @@ def main():
     if 'smoke' in selected and 'latency' not in selected:
         selected = ['latency', *selected]
     if args.all:
-        matrix = [(980, [g for g in GROUPS if g not in ('signed-out', 'missing-module', 'virtual-wheel')]),
+        matrix = [(980, [g for g in GROUPS if g not in ('signed-out', 'virtual-wheel')]),
                   (1280, list(WIDE_GROUPS)), (420, ["focus"]), (360, ["profile-action-geometry"])]
-        matrix += [(980, [g]) for g in ('signed-out', 'missing-module', 'virtual-wheel')]
+        matrix += [(980, [g]) for g in ('signed-out', 'virtual-wheel')]
     else:
-        regular = [g for g in selected if g not in ('signed-out', 'missing-module', 'virtual-wheel')]
-        matrix = ([(1280 if args.wide else 980, regular)] if regular else []) + [(1280 if args.wide else 980, [g]) for g in selected if g in ('signed-out', 'missing-module', 'virtual-wheel')]
+        regular = [g for g in selected if g not in ('signed-out', 'virtual-wheel')]
+        matrix = ([(1280 if args.wide else 980, regular)] if regular else []) + [(1280 if args.wide else 980, [g]) for g in selected if g in ('signed-out', 'virtual-wheel')]
     seed = args.seed if args.seed is not None else secrets.randbits(32)
     print(f'Seed: {seed}', flush=True)
     if args.all:
@@ -2035,12 +2020,10 @@ def main():
             flags += ['--demo-scale', str(args.scale)]
         if args.dark:
             flags += ['--demo-dark']
-        if groups[0] in ('signed-out', 'missing-module'):
+        if groups[0] == 'signed-out':
             flags += ['--demo', '--snapshot-scene', 'signed-out']
         if groups == ['virtual-wheel']:
             flags += ['--snapshot-scene', 'paging']
-        if groups == ['missing-module']:
-            flags += ['--snapshot-case', 'missing-module']
         with tempfile.TemporaryFile(dir=UI_TEMP, mode='w+') as log:
             launch_started = time.monotonic()
             completed = 0
@@ -2056,7 +2039,7 @@ def main():
                         try:
                             if group == 'smoke':
                                 check_idle()
-                            if group not in ('signed-out', 'missing-module', 'virtual-wheel'):
+                            if group not in ('signed-out', 'virtual-wheel'):
                                 reset_demo()
                             if group == 'focus' and width < 740:
                                 check_narrow_chats_focus()

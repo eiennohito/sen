@@ -922,7 +922,7 @@ fn last_account_startup_and_logout_when_backend_cannot_open() -> anyhow::Result<
             ] {
                 temp.write(&path, b"{}");
             }
-            fake.fail_open(Some(crate::client::error::SignInFailure::ExtensionMissing));
+            fake.fail_open(Some(crate::client::error::SignInFailure::Keyring));
         }
         let mut app = App::start(account_location(&paths), fake);
         app.signed_out();
@@ -1245,7 +1245,10 @@ fn opening_assets_wait_for_session_then_fetch_once_ready() {
         if pending == 0 && queued_len == 2 {
             break;
         }
-        assert!(Instant::now() < deadline, "in-flight cache miss was not requeued");
+        assert!(
+            Instant::now() < deadline,
+            "in-flight cache miss was not requeued"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     let earlier: Vec<_> = app.worker.deltas.try_iter().collect();
@@ -1266,9 +1269,7 @@ fn opening_assets_wait_for_session_then_fetch_once_ready() {
             Delta::Asset { key, .. } if key == queued_key || key == in_flight_key => {
                 ready.insert(key);
             }
-            Delta::MediaFailed { key, failure }
-                if key == queued_key || key == in_flight_key =>
-            {
+            Delta::MediaFailed { key, failure } if key == queued_key || key == in_flight_key => {
                 panic!("asset {key} failed after Ready: {failure:?}");
             }
             _ => {}

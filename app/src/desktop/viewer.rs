@@ -40,7 +40,9 @@ impl crate::Desktop {
                 let (width, height) = texture.size();
                 viewer.set_viewer_orig_width(width as i32);
                 viewer.set_viewer_orig_height(height as i32);
-                viewer.set_viewer_status(format!("{} · {} × {}", self.viewer_name, width, height).into());
+                viewer.set_viewer_status(
+                    format!("{} · {} × {}", self.viewer_name, width, height).into(),
+                );
                 self.viewer_texture = Some(texture);
                 if self.viewer_viewport.0 >= 1.0 && self.viewer_viewport.1 >= 1.0 {
                     self.render_viewer(ui);

@@ -17,10 +17,8 @@ has to earn its place.
   short loop, write it.
 - **Default features off**, enabling only what is used. Crates in the TLS
   and crypto path keep their exact pins.
-- **Nothing is embedded that can be loaded.** LINE's crypto WASM and
-  reaction artwork come from the installed Chrome extension at runtime. The
-  emoji font is installed on the system or downloaded. None of these
-  is copied into the repository.
+- **Nothing is embedded that can be loaded.** The emoji font is installed on
+  the system or downloaded at runtime rather than copied into the repository.
 - **Test-only crates go in `[dev-dependencies]`**, never in the product
   dependency list.
 - **The UI crate (`ui/`) depends only on Slint.** It is the slow generated
@@ -31,11 +29,10 @@ has to earn its place.
 | Crate | Used for |
 |---|---|
 | anyhow, thiserror | Errors: `anyhow` at the edges, `thiserror` for typed store/HTTP/client errors |
-| serde, serde_json | The Talk JSON protocol, the store's JSON columns, preferences |
-| wasmi | Runs LINE's unmodified crypto WASM from the installed extension |
-| aes, aes-gcm, ctr, hkdf, hmac, sha2 | Media and E2EE crypto around the WASM, sealed session, content hashes in cache file names |
-| base64 | Protocol fields (lenient decoding like the extension's `atob`) |
-| hyper, http-body-util, bytes | HTTP/1.1 client for Talk, streams and assets |
+| serde, serde_json | Store JSON columns, session, preferences and internal RPC/Flex/imagemap values |
+| aes, aes-gcm, ctr, hkdf, hmac, sha2 | Pure-Rust Letter Sealing V1/V2, E2EE keychain and group-key unwrapping, media encryption, sealed session and content hashes in cache file names |
+| base64 | Protocol fields (lenient decoding) |
+| hyper, http-body-util, bytes | HTTP/1.1 client for LEGY Thrift RPCs, `/SYNC4` long-polling and assets |
 | async-executor, async-io, async-net, async-channel, futures-lite | A small async runtime for the HTTP client, without tokio |
 | futures-rustls, webpki-roots | TLS with Mozilla's root store (ring backend) |
 | url, percent-encoding | URL parsing, asset host allow-list, query encoding |
@@ -66,8 +63,9 @@ certificate), `zbus` with `p2p` (private-bus keyring tests).
 | arboard | Clipboard: pasting images and files |
 | zbus | Notifications, tray (StatusNotifierItem), portals, single instance |
 | url | File URIs for drag and drop and links |
-| serde, serde_json | Settings and demo data |
+| serde_json (`demo` / dev only) | Demo data and MCP automation payloads |
 | libc | `O_NOFOLLOW` when writing exports and autostart entries |
+| wayland-client, wayland-protocols | Wayland `xdg-activation` for raising the window from the tray and notifications |
 | tempfile (`demo` only) | The throw-away demo store |
 
 Dev only: `i-slint-backend-testing` (headless UI tests).

@@ -110,9 +110,6 @@ pub fn storage_failure(reason: sen::engine::StorageFailure) -> &'static str {
 pub fn sign_in_failure(reason: &sen::client::error::SignInFailure) -> String {
     use sen::client::error::SignInFailure::*;
     match reason {
-        CryptoModule(path) => format!("Can't load the LINE crypto module at {}.", path.display()),
-        ExtensionMissing => "LINE for Chrome crypto module not found.".into(),
-        CryptoChanged { version, missing } => format!("Unsupported LINE for Chrome {version} crypto module (missing {missing})."),
         StateDirectory(path) => format!("Can't write to {}. Check folder permissions.", path.display()),
         Keyring => "Unlock your desktop keyring (KWallet or GNOME Keyring) and ensure Secret Service is running.".into(),
         Network => "Couldn't reach LINE. Check your internet connection.".into(),

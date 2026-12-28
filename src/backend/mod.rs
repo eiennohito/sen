@@ -184,7 +184,6 @@ impl LineBackend {
     }
     pub fn open_local(
         state: &std::path::Path,
-        _wasm_override: Option<std::path::PathBuf>,
         cache: &std::path::Path,
         version_override: Option<String>,
     ) -> anyhow::Result<Self> {

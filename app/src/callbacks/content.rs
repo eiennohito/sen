@@ -17,10 +17,7 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
             return;
         };
         if d.state.selected.as_ref() != Some(&m.chat_id)
-            || d.state
-                .chats
-                .get(&m.chat_id)
-                .is_some_and(|c| c.chat.left)
+            || d.state.chats.get(&m.chat_id).is_some_and(|c| c.chat.left)
         {
             return;
         }

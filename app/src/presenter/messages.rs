@@ -425,7 +425,8 @@ pub(crate) fn conversation_width(ui: &AppWindow) -> f32 {
     if window_w <= 0.0 {
         return 0.0;
     }
-    let detail_panel = if !shell.get_profile_sheet() && ui.global::<DetailState>().get_detail_open() {
+    let detail_panel = if !shell.get_profile_sheet() && ui.global::<DetailState>().get_detail_open()
+    {
         shell.get_panel_width()
     } else {
         0.0

@@ -1037,7 +1037,7 @@ fn signed_out_account_intents_never_reach_the_backend() {
 fn backend_open_failure_completes_sign_in_and_retries_after_repair() {
     use sen::client::error::SignInFailure;
     let fake = FakeBackend::signed_out();
-    let reason = SignInFailure::CryptoModule("/missing/crypto.wasm".into());
+    let reason = SignInFailure::Keyring;
     fake.fail_open(Some(reason.clone()));
     let opener = fake.clone();
     let mut app = App::from_worker(Worker::start(
@@ -1082,7 +1082,7 @@ fn cancel_before_pairing_job_runs_closes_immediately_and_fences_late_results() {
         StoreLocation::Memory,
         move || {
             if std::mem::take(&mut first) {
-                return Err(SignInFailure::CryptoModule("/missing/crypto.wasm".into()).into());
+                return Err(SignInFailure::Keyring.into());
             }
             started.send(()).unwrap();
             resume.recv().unwrap();

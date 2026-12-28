@@ -37,12 +37,10 @@ fn delivers_operations_in_order_and_advances_revisions() -> Result<()> {
         Box::new(move |_| (200, op_response(vec![op1, dup, op2], false, 5, 9))),
     )];
     let (transport, server) = server_thrift_responses(steps);
-    let legy = LegyCipher::new()?;
     let stop = Arc::new(CancelToken::new());
     let mut revs = Vec::new();
     receive_on(
         &transport,
-        &legy,
         12,
         &stop,
         |_| Ok("synthetic-token".into()),
@@ -77,13 +75,11 @@ fn full_sync_waits_for_completion_and_advances_revision() -> Result<()> {
         ),
     ];
     let (transport, server) = server_thrift_responses(steps);
-    let legy = LegyCipher::new()?;
     let stop = Arc::new(CancelToken::new());
     let mut resync_revs = Vec::new();
     let mut ops = Vec::new();
     receive_on(
         &transport,
-        &legy,
         12,
         &stop,
         |_| Ok("synthetic-token".into()),
@@ -119,12 +115,10 @@ fn repeated_sync_expiry_signs_out_after_one_refresh() -> Result<()> {
         (wire::PATH_SYNC, Box::new(|_| (200, talk_err(119)))),
     ];
     let (transport, server) = server_thrift_responses(steps);
-    let legy = LegyCipher::new()?;
     let mut authorizations = Vec::new();
     let mut failures = Vec::new();
     receive_on(
         &transport,
-        &legy,
         12,
         &Arc::new(CancelToken::new()),
         |refresh| {
@@ -161,13 +155,11 @@ fn transient_error_backs_off_and_emits_reconnecting() -> Result<()> {
         ),
     ];
     let (transport, server) = server_thrift_responses(steps);
-    let legy = LegyCipher::new()?;
     let stop = Arc::new(CancelToken::new());
     let mut waits = Vec::new();
     let mut saw_reconnect = false;
     receive_on(
         &transport,
-        &legy,
         12,
         &stop,
         |_| Ok("synthetic-token".into()),

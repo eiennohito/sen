@@ -1,23 +1,4 @@
-//! Tests require the installed public extension module.
-#[cfg(test)]
-pub(crate) fn installed_module() -> crate::crypto_module::CryptoModule {
-    crate::crypto_module::resolve(None, None)
-        .or_else(|_| {
-            let local = std::path::PathBuf::from("artifacts/line-3.7.2/ltsm.wasm");
-            if local.is_file() {
-                Ok(crate::crypto_module::CryptoModule {
-                    wasm: local,
-                    version: "3.7.2".into(),
-                })
-            } else {
-                Err(anyhow::anyhow!("missing local wasm artifact"))
-            }
-        })
-        .unwrap_or_else(|error| {
-            panic!("WASM tests require <config>/{{google-chrome*,chromium}}/<profile>/Extensions/{}/<version>/static/js/ltsm.wasm or artifacts/line-3.7.2/ltsm.wasm: {error}", crate::crypto_module::EXTENSION_ID)
-        })
-}
-
+//! Shared test fixtures and temporary directories.
 /// Tiny JPEG with an EXIF orientation-6 IFD, constructed rather than checked in.
 #[cfg(test)]
 pub(crate) fn oriented_jpeg() -> Vec<u8> {

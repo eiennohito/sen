@@ -66,7 +66,9 @@ impl Images {
         true
     }
     fn drop_scaled_for(&self, path: &std::path::Path) {
-        self.scaled_cache.borrow_mut().retain(|(p, ..), _| p != path);
+        self.scaled_cache
+            .borrow_mut()
+            .retain(|(p, ..), _| p != path);
     }
     fn save_scaled_sidecar(sidecar: &std::path::Path, image: &image::RgbaImage) {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -164,11 +166,13 @@ impl Images {
             if let Some(sidecar_path) = sidecar.as_ref() {
                 Self::save_scaled_sidecar(sidecar_path, &resized);
             }
-            slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                resized.as_raw(),
-                resized.width(),
-                resized.height(),
-            ))
+            slint::Image::from_rgba8(
+                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    resized.as_raw(),
+                    resized.width(),
+                    resized.height(),
+                ),
+            )
         };
         let mut cache = self.scaled_cache.borrow_mut();
         if cache.len() >= SCALED_MEM_LIMIT {
@@ -197,7 +201,13 @@ impl Images {
         self.scaled_from_path(&path, logical_w, logical_h, mode, quality)
     }
     pub fn avatar_key(&self, key: &str, logical_px: f32) -> Option<slint::Image> {
-        self.scaled(key, logical_px, logical_px, FitMode::Cover, ScaleQuality::High)
+        self.scaled(
+            key,
+            logical_px,
+            logical_px,
+            FitMode::Cover,
+            ScaleQuality::High,
+        )
     }
     pub fn avatar(&self, asset: Option<&Asset>, logical_px: f32) -> slint::Image {
         asset
@@ -206,7 +216,15 @@ impl Images {
     }
     pub fn sticker(&self, asset: Option<&Asset>, logical_w: f32, logical_h: f32) -> slint::Image {
         asset
-            .and_then(|a| self.scaled(&a.key(), logical_w, logical_h, FitMode::Contain, ScaleQuality::High))
+            .and_then(|a| {
+                self.scaled(
+                    &a.key(),
+                    logical_w,
+                    logical_h,
+                    FitMode::Contain,
+                    ScaleQuality::High,
+                )
+            })
             .unwrap_or_default()
     }
     pub fn small_scaled(
@@ -230,7 +248,13 @@ impl Images {
         if fits_small {
             let small = sen::client::desktop::assets::small_path(&path);
             if small.is_file() {
-                return self.scaled_from_path(&small, logical_w, logical_h, mode, ScaleQuality::Medium);
+                return self.scaled_from_path(
+                    &small,
+                    logical_w,
+                    logical_h,
+                    mode,
+                    ScaleQuality::Medium,
+                );
             }
             if let Some(reload) = self.requests.borrow().as_ref() {
                 reload(key);
@@ -238,39 +262,9 @@ impl Images {
         }
         self.scaled_from_path(&path, logical_w, logical_h, mode, ScaleQuality::Medium)
     }
-    pub fn load_reactions(&self, root: &std::path::Path) {
-        let Ok(entries) = std::fs::read_dir(root.join("static/media")) else {
-            return;
-        };
-        let paths: Vec<_> = entries
-            .filter_map(|entry| entry.ok())
-            .map(|e| e.path())
-            .collect();
-        // The extension's LX table maps protocol types to these artwork numbers.
-        for (id, artwork) in [
-            (2, 1003),
-            (3, 1001),
-            (4, 1002),
-            (5, 1004),
-            (6, 1006),
-            (7, 1005),
-        ] {
-            let prefix = format!("icon_{artwork}_32x32.");
-            if let Some(path) = paths.iter().find(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
-                    && path.extension().is_some_and(|ext| ext == "svg")
-            }) {
-                self.insert(format!("reaction:{id}"), path.clone());
-            }
-        }
-    }
     pub fn reaction(&self, reaction: &mut ReactionRow) {
         reaction.picture = if reaction.id > 0 {
-            self.paths
-                .borrow()
-                .get(&format!("reaction:{}", reaction.id))
-                .and_then(|path| slint::Image::load_from_path(path).ok())
+            None
         } else {
             self.scaled(
                 reaction.image_key.as_str(),
@@ -293,21 +287,6 @@ impl Images {
             self.drop_scaled_for(&previous);
         }
     }
-    #[allow(dead_code)]
-    pub fn small(&self, key: &str) -> Option<slint::Image> {
-        let path = self
-            .paths
-            .borrow()
-            .get(key)
-            .map(|path| sen::client::desktop::assets::small_path(path))?;
-        if path.is_file() {
-            return slint::Image::load_from_path(&path).ok();
-        }
-        if let Some(reload) = self.requests.borrow().as_ref() {
-            reload(key);
-        }
-        self.get(key)
-    }
     pub fn get(&self, key: &str) -> Option<slint::Image> {
         let path = self.paths.borrow().get(key)?.clone();
         if path.is_file() {
@@ -320,6 +299,7 @@ impl Images {
         }
         None
     }
+    #[cfg(test)]
     pub fn picture(&self, asset: Option<&Asset>) -> slint::Image {
         asset.and_then(|a| self.get(&a.key())).unwrap_or_default()
     }
