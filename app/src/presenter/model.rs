@@ -35,6 +35,13 @@ impl<K: Eq + std::hash::Hash + Clone + 'static, T: Clone + PartialEq + 'static> 
             }
         }
     }
+    pub fn all_assets_changed(&self) {
+        for (i, row) in self.rows.borrow().iter().enumerate() {
+            if !row.2.is_empty() {
+                self.notify.row_changed(i);
+            }
+        }
+    }
     pub fn replace(&self, next: Vec<(K, T, Vec<String>)>) {
         let old = self.rows.borrow();
         let prefix = old

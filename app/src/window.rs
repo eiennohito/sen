@@ -105,8 +105,11 @@ pub(crate) fn install_events(ui: &AppWindow, runtime: Runtime, native_events: bo
                         }
                     }
                     WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                        ui.global::<ShellState>()
-                            .set_device_scale(*scale_factor as f32);
+                        let scale = *scale_factor as f32;
+                        ui.global::<ShellState>().set_device_scale(scale);
+                        if let Some(ui) = weak.upgrade() {
+                            runtime.push(move |d| d.scale_changed(&ui, scale));
+                        }
                     }
                     WindowEvent::Focused(active) => {
                         ui.global::<ShellState>().set_window_active(*active)

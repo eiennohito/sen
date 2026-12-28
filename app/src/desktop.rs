@@ -10,6 +10,8 @@ pub(crate) struct Desktop {
     pub(crate) viewer_asset: Option<String>,
     pub(crate) viewer_source: Option<std::path::PathBuf>,
     pub(crate) viewer_file_name: String,
+    pub(crate) viewer_texture: Option<viewer_texture::ViewerTexture>,
+    pub(crate) viewer_viewport: (f32, f32, f32, f32, f32),
     pub(crate) media_open: Option<media::MediaOpen>,
     pub(crate) notifications: Option<notifications::Notifications>,
     pub(crate) background: desktop_env::background::Background,
@@ -42,9 +44,23 @@ impl Desktop {
             &self.sender,
         );
     }
+    pub(crate) fn scale_changed(&mut self, ui: &AppWindow, scale: f32) {
+        if self.presenter.images.set_scale(scale) {
+            self.presenter.refresh_scaled_images(ui, &self.state);
+            if ui.global::<ViewerState>().get_viewer_open() {
+                self.render_viewer(ui);
+            }
+        }
+    }
     pub(crate) fn render(&mut self, ui: &AppWindow) {
-        ui.global::<ShellState>()
-            .set_device_scale(ui.window().scale_factor());
+        let scale = ui.window().scale_factor();
+        ui.global::<ShellState>().set_device_scale(scale);
+        let text_size = ui.global::<SettingsState>().get_text_size().max(13);
+        let rescaled = self.presenter.images.set_scale(scale)
+            | self.presenter.images.set_text_size(text_size);
+        if rescaled {
+            self.presenter.refresh_scaled_images(ui, &self.state);
+        }
         #[cfg(feature = "demo")]
         dev::rendered();
         // Text typed or set without an edit event stays; only engine changes replace it.
@@ -590,8 +606,9 @@ mod tests {
                     }
                 }
                 let image = ui.global::<ShellState>().get_account_avatar();
-                assert!(image.size().width > 0);
-                assert_eq!(ui.global::<DetailState>().get_profile_avatar(), image);
+                assert_eq!((image.size().width, image.size().height), (32, 32));
+                let profile_size = ui.global::<DetailState>().get_profile_avatar().size();
+                assert_eq!((profile_size.width, profile_size.height), (96, 96));
                 assert!(
                     ElementHandle::find_by_accessible_label(&ui, "Your avatar")
                         .next()
@@ -599,6 +616,15 @@ mod tests {
                 );
                 desktop.render(&ui);
                 assert_eq!(ui.global::<ShellState>().get_account_avatar(), image);
+                desktop.scale_changed(&ui, 2.0);
+                let account_2x = ui.global::<ShellState>().get_account_avatar().size();
+                assert_eq!((account_2x.width, account_2x.height), (64, 64));
+                let profile_2x = ui.global::<DetailState>().get_profile_avatar().size();
+                assert_eq!((profile_2x.width, profile_2x.height), (192, 192));
+                // Sidecar cache is persisted under <account_cache>/scaled/.
+                let raw = desktop.presenter.images.get(&avatar.key());
+                assert!(raw.is_some());
+                desktop.scale_changed(&ui, 1.0);
                 desktop.state.apply(Delta::Profile(Profile {
                     mid: "self".into(),
                     display_name: "Me".into(),

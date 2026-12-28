@@ -13,7 +13,7 @@ mod shell;
 pub(crate) mod system_events;
 
 use crate::*;
-pub(crate) use assets::Images;
+pub(crate) use assets::{FitMode, Images, ScaleQuality};
 use assets::{asset_key, content_assets};
 use messages::compact_text;
 use model::KeyedModel;

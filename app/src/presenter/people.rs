@@ -85,7 +85,7 @@ pub(super) fn friend_row(entry: FriendEntry, images: &Images) -> FriendRow {
                 status: single_line(&f.status).into(),
                 status_runs: rich_content::preview::preview_runs(&f.status, &metadata, images),
                 group: f.group,
-                avatar: images.picture(f.avatar.as_ref()),
+                avatar: images.avatar(f.avatar.as_ref(), 44.0),
                 ..Default::default()
             }
         }
@@ -103,6 +103,6 @@ pub(super) fn member_row(
         is_self,
         friend,
         invited: contact.profile.invited,
-        avatar: images.picture(contact.avatar.as_ref()),
+        avatar: images.avatar(contact.avatar.as_ref(), 40.0),
     }
 }

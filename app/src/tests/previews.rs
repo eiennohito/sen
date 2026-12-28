@@ -254,7 +254,7 @@ fn photo_previews_and_reply_quotes_load_the_small_disk_variant() {
         rich_content::preview::set(&mut row, &target.body, None, &presenter.images);
         assert_eq!(
             row.preview_runs.row_data(0).unwrap().picture.size().width,
-            64
+            24
         );
         let ui = window::create_app_window().unwrap();
         presenter.install(&ui);
@@ -278,7 +278,7 @@ fn photo_previews_and_reply_quotes_load_the_small_disk_variant() {
                 .picture
                 .size()
                 .width,
-            64
+            32
         );
         let reply = ui
             .global::<ConversationState>()
@@ -286,7 +286,7 @@ fn photo_previews_and_reply_quotes_load_the_small_disk_variant() {
             .iter()
             .find(|row| row.id == "2")
             .unwrap();
-        assert_eq!(reply.reply_picture.size().width, 64);
+        assert_eq!(reply.reply_picture.size().width, 32);
         assert_eq!(
             presenter.images.picture(target.body.image()).size().width,
             384

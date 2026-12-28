@@ -140,7 +140,7 @@ impl Presenter {
             g.set_profile_name_runs(rich_content::runs(name, &[]));
             g.set_profile_status_runs(rich_content::runs(status, &[]));
             let avatar = profile_avatar(state, id);
-            g.set_profile_avatar(self.images.picture(avatar.as_ref()));
+            g.set_profile_avatar(self.images.avatar(avatar.as_ref(), 96.0));
             g.set_group_count(
                 c.and_then(|c| c.member_count)
                     .map(|n| n as i32)

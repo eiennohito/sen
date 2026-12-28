@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
 const DISK_LIMIT: u64 = 128 * 1024 * 1024;
+const SCALED_LIMIT: u64 = 32 * 1024 * 1024;
 const ORIGINAL_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_DOWNLOAD: usize = 16 * 1024 * 1024;
 const MAX_MEDIA: u64 = 1024 * 1024 * 1024;
@@ -639,6 +640,7 @@ impl ImageCache {
         cache.index()?;
         cache.prune(0, false)?;
         cache.prune_media();
+        cache.prune_scaled();
         Ok(cache)
     }
     /// Files handed to other applications. Kept for a day so a reopened
@@ -649,6 +651,53 @@ impl ImageCache {
         private_directory(&self.directory.join("media"))?;
         private_directory(&path)?;
         Ok(path)
+    }
+    fn prune_scaled(&self) {
+        let dir = self.directory.join("scaled");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        let valid_stems: std::collections::HashSet<String> = self
+            .paths
+            .values()
+            .filter_map(|file| file.path.file_stem()?.to_str().map(str::to_owned))
+            .collect();
+        let mut live = Vec::new();
+        let mut total = 0u64;
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let keep = name
+                .to_str()
+                .and_then(|s| s.split_once("~s"))
+                .is_some_and(|(stem, _)| valid_stems.contains(stem));
+            if !keep {
+                let _ = remove_file(&path);
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                let size = meta.len();
+                total += size;
+                live.push((path, size, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+            }
+        }
+        if total > SCALED_LIMIT {
+            live.sort_by_key(|(_, _, modified)| *modified);
+            for (path, size, _) in live {
+                if total <= SCALED_LIMIT {
+                    break;
+                }
+                if remove_file(&path).is_ok() {
+                    total = total.saturating_sub(size);
+                }
+            }
+        }
     }
     fn prune_media(&self) {
         let day = std::time::Duration::from_secs(24 * 60 * 60);
@@ -937,6 +986,15 @@ fn prepare_image(bytes: &[u8], dimension: u32, avatar: bool) -> Result<image::Rg
 }
 fn has_small(asset: &Asset) -> bool {
     asset.dimension < 8192 && matches!(asset.kind(), "photo" | "sticker")
+}
+pub fn scaled_cache_path(raw: &Path, width: u32, height: u32, tag: &str) -> Option<PathBuf> {
+    let parent = raw.parent()?;
+    let stem = raw.file_stem()?.to_str()?;
+    Some(
+        parent
+            .join("scaled")
+            .join(format!("{stem}~s{width}x{height}-{tag}.png")),
+    )
 }
 pub fn small_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(
@@ -1402,5 +1460,39 @@ mod tests {
             Some(Failure::UnsupportedHost)
         );
         assert!(Asset::rich(&json!({"contentMetadata": {"DOWNLOAD_URL": "  "}})).is_none());
+    }
+
+    #[test]
+    fn prune_scaled_removes_orphans_and_enforces_budget() -> Result<()> {
+        let root = root();
+        let mut cache = ImageCache::new(root.path(), "synthetic")?;
+        let asset = Asset::avatar("/kept").unwrap();
+        let raw = cache.store(&asset, &png([10, 20, 30, 255]))?;
+        let kept_sidecar = scaled_cache_path(&raw, 32, 32, "vh").unwrap();
+        let orphan_sidecar = raw
+            .parent()
+            .unwrap()
+            .join("scaled")
+            .join("missing~s32x32-vh.png");
+        fs::create_dir_all(kept_sidecar.parent().unwrap())?;
+        fs::write(&kept_sidecar, b"kept")?;
+        fs::write(&orphan_sidecar, b"orphan")?;
+        let _reopened = ImageCache::new(root.path(), "synthetic")?;
+        assert!(kept_sidecar.is_file());
+        assert!(!orphan_sidecar.exists());
+        // Over-budget sidecars are evicted oldest-first.
+        let large_old = scaled_cache_path(&raw, 64, 64, "vh").unwrap();
+        let large_new = scaled_cache_path(&raw, 96, 96, "vh").unwrap();
+        let half_plus = (SCALED_LIMIT / 2 + 1024) as usize;
+        fs::write(&large_old, vec![1u8; half_plus])?;
+        OpenOptions::new()
+            .write(true)
+            .open(&large_old)?
+            .set_times(fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1)))?;
+        fs::write(&large_new, vec![2u8; half_plus])?;
+        let _reopened = ImageCache::new(root.path(), "synthetic")?;
+        assert!(!large_old.exists(), "oldest over-budget sidecar must be removed");
+        assert!(large_new.is_file(), "newest sidecar must be kept");
+        Ok(())
     }
 }

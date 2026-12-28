@@ -26,7 +26,13 @@ pub(crate) fn preview_runs(
             }
             space = false;
             started = true;
-            if let Some(image) = images.get(run.image_key.as_str()) {
+            if let Some(image) = images.scaled(
+                run.image_key.as_str(),
+                21.0,
+                21.0,
+                presenter::FitMode::Contain,
+                presenter::ScaleQuality::High,
+            ) {
                 run.picture = image;
                 run.has_picture = true;
             }
@@ -75,7 +81,16 @@ pub(crate) fn set(
             kind,
             MessageKind::Photo | MessageKind::Sticker | MessageKind::Video | MessageKind::Rich
         ) {
-        let image = images.small(&image_key);
+        let image = images.small_scaled(
+            &image_key,
+            24.0,
+            24.0,
+            if kind == MessageKind::Sticker {
+                presenter::FitMode::Contain
+            } else {
+                presenter::FitMode::Cover
+            },
+        );
         ModelRc::new(VecModel::from(vec![
             RichRun {
                 image_key: image_key.clone().into(),

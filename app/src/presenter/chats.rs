@@ -86,8 +86,8 @@ pub(crate) fn chat_row(inputs: ChatInputs, images: &Images) -> ChatRow {
     }
     if let Some(asset) = inputs.avatar.as_ref() {
         let key = asset.key();
-        if let Some(image) = images.get(&key) {
-            row.avatar = image.clone();
+        if let Some(image) = images.avatar_key(&key, 44.0) {
+            row.avatar = image;
         }
     }
     let (prefix, preview) =

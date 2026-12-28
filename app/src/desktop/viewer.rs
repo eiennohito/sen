@@ -1,19 +1,59 @@
 use crate::*;
 impl crate::Desktop {
-    pub(crate) fn show_original(&self, ui: &AppWindow, path: &std::path::Path) {
+    pub(crate) fn render_viewer(&self, ui: &AppWindow) {
+        let Some(texture) = self.viewer_texture.as_ref() else {
+            return;
+        };
+        let (vp_w, vp_h, zoom, pan_x, pan_y) = self.viewer_viewport;
+        let scale = self.presenter.images.scale();
+        if let Some(frame) = texture.render_viewport(vp_w, vp_h, scale, zoom, pan_x, pan_y) {
+            let viewer = ui.global::<ViewerState>();
+            viewer.set_viewer_image(frame.image);
+            viewer.set_viewer_draw_x(frame.x);
+            viewer.set_viewer_draw_y(frame.y);
+            viewer.set_viewer_draw_width(frame.width);
+            viewer.set_viewer_draw_height(frame.height);
+        }
+    }
+
+    pub(crate) fn reset_viewer_texture(&mut self, ui: &AppWindow) {
+        self.viewer_texture = None;
+        let viewer = ui.global::<ViewerState>();
+        viewer.set_viewer_orig_width(0);
+        viewer.set_viewer_orig_height(0);
+        viewer.set_viewer_draw_x(0.0);
+        viewer.set_viewer_draw_y(0.0);
+        viewer.set_viewer_draw_width(0.0);
+        viewer.set_viewer_draw_height(0.0);
+    }
+
+    pub(crate) fn show_original(&mut self, ui: &AppWindow, path: &std::path::Path) {
         let viewer = ui.global::<ViewerState>();
         viewer.set_viewer_loading(false);
         viewer.set_viewer_error("".into());
         viewer.set_viewer_retryable(false);
-        match slint::Image::load_from_path(path) {
-            Ok(image) => {
-                let size = image.size();
-                viewer.set_viewer_image(image);
-                viewer.set_viewer_status(
-                    format!("{} · {} × {}", self.viewer_name, size.width, size.height).into(),
-                );
+        match sen::images::open_rgba(path)
+            .ok()
+            .and_then(viewer_texture::ViewerTexture::from_rgba)
+        {
+            Some(texture) => {
+                let (width, height) = texture.size();
+                viewer.set_viewer_orig_width(width as i32);
+                viewer.set_viewer_orig_height(height as i32);
+                viewer.set_viewer_status(format!("{} · {} × {}", self.viewer_name, width, height).into());
+                self.viewer_texture = Some(texture);
+                if self.viewer_viewport.0 >= 1.0 && self.viewer_viewport.1 >= 1.0 {
+                    self.render_viewer(ui);
+                } else {
+                    viewer.set_viewer_draw_width(0.0);
+                    viewer.set_viewer_draw_height(0.0);
+                    if let Ok(image) = slint::Image::load_from_path(path) {
+                        viewer.set_viewer_image(image);
+                    }
+                }
             }
-            Err(_) => {
+            None => {
+                self.reset_viewer_texture(ui);
                 viewer.set_viewer_error("Could not load original".into());
                 viewer.set_viewer_retryable(self.viewer_original(ui).is_some());
                 viewer.set_viewer_status("Original unavailable".into());
@@ -51,6 +91,7 @@ impl crate::Desktop {
         );
         self.viewer_file_name = presenter::format::generated_name("profile_photo", 0);
         self.viewer_source = None;
+        self.reset_viewer_texture(ui);
         self.viewer_asset = asset.as_ref().map(|a| a.key());
         if let Some(asset) = asset {
             self.sender.send(Intent::Original {
@@ -123,6 +164,7 @@ impl crate::Desktop {
                 str::to_owned,
             );
             self.viewer_source = None;
+            self.reset_viewer_texture(ui);
             self.viewer_asset = Some(asset.key());
             if let Some(preview) = self.presenter.images.get(key) {
                 ui.global::<ViewerState>().set_viewer_image(preview.clone());

@@ -26,7 +26,7 @@ impl Presenter {
             g.set_chat_initial(name_initial(title));
             g.set_chat_avatar(
                 avatar
-                    .and_then(|a| self.images.get(&a.key()))
+                    .and_then(|a| self.images.avatar_key(&a.key(), 32.0))
                     .unwrap_or_default(),
             );
             g.set_chat_group(group);
@@ -207,7 +207,7 @@ fn build_row(inputs: &MessageInputs, images: &Images) -> MessageRow {
                         name
                     }),
                     name: name.as_str().into(),
-                    avatar: images.get(&key).unwrap_or_default(),
+                    avatar: images.avatar_key(&key, 28.0).unwrap_or_default(),
                 }
             },
             &inputs.own_mid,
@@ -260,11 +260,35 @@ fn build_row(inputs: &MessageInputs, images: &Images) -> MessageRow {
         _ => String::new(),
     }
     .into();
-    if let Some(image) = images.get(row.image_key.as_str()) {
+    let message_image = match row.kind {
+        MessageKind::Sticker => images.scaled(
+            row.image_key.as_str(),
+            316.0,
+            120.0,
+            super::assets::FitMode::Contain,
+            super::assets::ScaleQuality::High,
+        ),
+        MessageKind::Rich => images.scaled(
+            row.image_key.as_str(),
+            316.0,
+            (316.0 * row.rich_aspect).clamp(120.0, 340.0),
+            super::assets::FitMode::Contain,
+            super::assets::ScaleQuality::Medium,
+        ),
+        MessageKind::Photo | MessageKind::Video => images.scaled(
+            row.image_key.as_str(),
+            316.0,
+            180.0,
+            super::assets::FitMode::Contain,
+            super::assets::ScaleQuality::Medium,
+        ),
+        _ => images.get(row.image_key.as_str()),
+    };
+    if let Some(image) = message_image {
         row.picture = image;
         row.has_picture = true;
     }
-    if let Some(image) = images.get(sender_key.as_str()) {
+    if let Some(image) = images.avatar_key(sender_key.as_str(), 32.0) {
         row.sender_avatar = image;
         row.has_sender_avatar = true;
     }
@@ -284,7 +308,12 @@ fn build_row(inputs: &MessageInputs, images: &Images) -> MessageRow {
         )
         .into();
         let reply_image_key = asset_key(target.body.image());
-        let picture = images.small(reply_image_key.as_str());
+        let picture = images.small_scaled(
+            reply_image_key.as_str(),
+            32.0,
+            32.0,
+            super::assets::FitMode::Contain,
+        );
         row.reply_has_picture = picture.is_some()
             && matches!(
                 target.body,

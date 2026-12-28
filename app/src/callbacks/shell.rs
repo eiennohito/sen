@@ -47,6 +47,7 @@ pub(super) fn install(ui: &AppWindow, actions: &Runtime) {
             }
             ui.global::<ViewerState>()
                 .set_viewer_image(slint::Image::default());
+            d.reset_viewer_texture(&ui);
             d.viewer_asset = None;
             d.viewer_source = None;
         }

@@ -69,6 +69,8 @@ pub(crate) fn start(
         viewer_asset: None,
         viewer_source: None,
         viewer_file_name: String::new(),
+        viewer_texture: None,
+        viewer_viewport: (0.0, 0.0, 1.0, 0.0, 0.0),
         media_open: None,
         viewer_name: String::new(),
         attachments: Default::default(),

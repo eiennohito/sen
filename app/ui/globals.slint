@@ -265,6 +265,13 @@ export global DetailState {
 export global ViewerState {
     out property <bool> viewer-open: ShellState.panel == PanelState.viewer;
     in-out property <image> viewer-image;
+    in-out property <int> viewer-orig-width;
+    in-out property <int> viewer-orig-height;
+    in-out property <length> viewer-draw-x;
+    in-out property <length> viewer-draw-y;
+    in-out property <length> viewer-draw-width;
+    in-out property <length> viewer-draw-height;
+    callback viewer-render(length, length, float, length, length);
     in-out property <string> viewer-status;
     in-out property <string> viewer-error;
     in-out property <bool> viewer-loading;

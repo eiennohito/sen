@@ -36,6 +36,7 @@ mod presenter;
 mod rich_content;
 mod text;
 mod viewer;
+mod viewer_texture;
 use presenter::format::*;
 pub use sen_ui::*;
 

@@ -54,7 +54,12 @@ impl Presenter {
     }
     pub(super) fn quote(&self, m: &StoredMessage, state: &AppState) -> MessageRow {
         let image_key = m.body.image().map(|a| a.key()).unwrap_or_default();
-        let image = self.images.small(&image_key);
+        let image = self.images.small_scaled(
+            &image_key,
+            32.0,
+            32.0,
+            super::assets::FitMode::Contain,
+        );
         MessageRow {
             sender_name: if m.outgoing {
                 names::YOU.into()
@@ -98,19 +103,19 @@ pub(super) fn compose_row((f, selected): (Friend, bool), images: &Images) -> Com
         id: f.id.clone().into(),
         name: single_line(names::friend_name(&f)).into(),
         initial: name_initial(names::friend_name(&f)),
-        avatar: images.picture(f.avatar.as_ref()),
+        avatar: images.avatar(f.avatar.as_ref(), 40.0),
         selected,
     }
 }
 pub(super) fn tab_row((name, picture): (String, Option<Content>), images: &Images) -> StickerTab {
     StickerTab {
         name: single_line(&name).into(),
-        picture: images.picture(picture.as_ref().and_then(Content::image)),
+        picture: images.sticker(picture.as_ref().and_then(Content::image), 36.0, 36.0),
     }
 }
 pub(super) fn sticker_row((index, content): (usize, Content), images: &Images) -> StickerItem {
     StickerItem {
         index: index as i32,
-        picture: images.picture(content.image()),
+        picture: images.sticker(content.image(), 72.0, 72.0),
     }
 }
