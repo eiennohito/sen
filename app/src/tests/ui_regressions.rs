@@ -1741,3 +1741,220 @@ fn draft_scroll_and_clipboard() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn photos_and_stickers_align_flush_with_bubbles_and_timestamps() {
+    std::thread::spawn(|| {
+        let window = snapshot::install().unwrap();
+        let ui = create_app_window().unwrap();
+        window.set_size(slint::PhysicalSize::new(980, 1200));
+        ui.global::<ConversationState>().set_has_chat(true);
+        ui.global::<ShellState>().set_show_conversation(true);
+
+        let image = |w: u32, h: u32| {
+            let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+            buf.make_mut_slice()
+                .fill(slint::Rgba8Pixel::new(60, 140, 200, 255));
+            slint::Image::from_rgba8(buf)
+        };
+        let landscape = image(300, 200); // 3:2 -> 270x180
+        let portrait = image(200, 300); // 2:3 -> 120x180
+        let sticker_img = image(80, 120); // 2:3 -> 80x120 inside 120x120 slot
+
+        let text_row = |id: &str, body: &str, outgoing: bool, time: &str| MessageRow {
+            id: id.into(),
+            kind: MessageKind::Text,
+            body: body.into(),
+            accessible_label: body.into(),
+            outgoing,
+            run_position: RunPosition::Single,
+            clock: "12:00".into(),
+            time: time.into(),
+            ..Default::default()
+        };
+        let media_row = |id: &str,
+                         kind: MessageKind,
+                         outgoing: bool,
+                         time: &str,
+                         pic: Option<slint::Image>| MessageRow {
+            id: id.into(),
+            kind,
+            body: if kind == MessageKind::Sticker {
+                "Sticker · [sticker]".into()
+            } else {
+                "Photo".into()
+            },
+            image_key: id.into(),
+            outgoing,
+            run_position: RunPosition::Single,
+            clock: "12:00".into(),
+            time: time.into(),
+            has_picture: pic.is_some(),
+            picture: pic.unwrap_or_default(),
+            ..Default::default()
+        };
+
+        let rows = Rc::new(slint::VecModel::from(vec![
+            text_row("in-text", "Incoming text", false, "t-in-text"),
+            media_row(
+                "in-land",
+                MessageKind::Photo,
+                false,
+                "t-in-land",
+                Some(landscape.clone()),
+            ),
+            media_row(
+                "in-port",
+                MessageKind::Photo,
+                false,
+                "t-in-port",
+                Some(portrait.clone()),
+            ),
+            media_row("in-sticker", MessageKind::Sticker, false, "t-in-sticker", None),
+            text_row("out-text", "Outgoing text", true, "t-out-text"),
+            media_row(
+                "out-port",
+                MessageKind::Photo,
+                true,
+                "t-out-port",
+                Some(portrait.clone()),
+            ),
+            media_row(
+                "out-sticker",
+                MessageKind::Sticker,
+                true,
+                "t-out-sticker",
+                Some(sticker_img.clone()),
+            ),
+        ]));
+        ui.global::<ConversationState>()
+            .set_messages(ModelRc::from(rows.clone()));
+        ui.show().unwrap();
+        ui.invoke_history_jump(0.0);
+        snapshot::render(&window, (980, 1200)).unwrap();
+
+        let by_label = |label: &str| {
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+                .collect::<Vec<_>>()
+        };
+
+        // Record incoming sticker timestamp before its image arrives.
+        let in_sticker_time_before = by_label("t-in-sticker")[0].absolute_position();
+
+        // Now deliver the incoming sticker image and re-render.
+        rows.set_row_data(
+            3,
+            media_row(
+                "in-sticker",
+                MessageKind::Sticker,
+                false,
+                "t-in-sticker",
+                Some(sticker_img.clone()),
+            ),
+        );
+        snapshot::render(&window, (980, 1200)).unwrap();
+
+        let in_sticker_time_after = by_label("t-in-sticker")[0].absolute_position();
+        assert_eq!(
+            in_sticker_time_before, in_sticker_time_after,
+            "sticker timestamp moved when image loaded"
+        );
+
+        let in_text = &by_label("Incoming text")[0];
+        let out_text = &by_label("Outgoing text")[0];
+        // TextInput sits inside 12px horizontal bubble padding.
+        let in_bubble_left = in_text.absolute_position().x - 12.0;
+        let out_bubble_right = out_text.absolute_position().x + out_text.size().width + 12.0;
+
+        let mut photos = by_label("Photo preview");
+        photos.sort_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y));
+        assert_eq!(photos.len(), 3);
+        let (in_land, in_port, out_port) = (&photos[0], &photos[1], &photos[2]);
+
+        let mut stickers = by_label("Sticker");
+        stickers.sort_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y));
+        assert_eq!(stickers.len(), 2);
+        let (in_sticker, out_sticker) = (&stickers[0], &stickers[1]);
+
+        // Incoming images align flush with the incoming bubble's left edge.
+        for (name, el) in [
+            ("in-land", in_land),
+            ("in-port", in_port),
+            ("in-sticker", in_sticker),
+        ] {
+            assert!(
+                (el.absolute_position().x - in_bubble_left).abs() <= 1.0,
+                "{name} left edge {} != bubble left {in_bubble_left}",
+                el.absolute_position().x
+            );
+        }
+
+        // Outgoing images align flush with the outgoing bubble's right edge.
+        for (name, el) in [("out-port", out_port), ("out-sticker", out_sticker)] {
+            let right = el.absolute_position().x + el.size().width;
+            assert!(
+                (right - out_bubble_right).abs() <= 1.0,
+                "{name} right edge {right} != bubble right {out_bubble_right}"
+            );
+        }
+
+        // Outgoing time-content includes a 16px delivery icon + 2px spacing after the Text.
+        let in_text_ts = &by_label("t-in-text")[0];
+        let in_text_gap = in_text_ts.absolute_position().x - (in_bubble_left + in_text.size().width + 24.0);
+        let out_text_ts = &by_label("t-out-text")[0];
+        let out_text_gap = (out_bubble_right - (out_text.size().width + 24.0))
+            - (out_text_ts.absolute_position().x + out_text_ts.size().width);
+
+        // Photo timestamps sit adjacent horizontally and flush at the bottom edge vertically.
+        for (name, el, time_label, outgoing) in [
+            ("in-land", in_land, "t-in-land", false),
+            ("in-port", in_port, "t-in-port", false),
+            ("out-port", out_port, "t-out-port", true),
+        ] {
+            let ts = &by_label(time_label)[0];
+            let el_bottom = el.absolute_position().y + el.size().height;
+            let ts_bottom = ts.absolute_position().y + ts.size().height;
+            assert!(
+                (ts_bottom - el_bottom).abs() <= 4.0,
+                "{name} timestamp bottom {ts_bottom} not flush with image bottom {el_bottom}"
+            );
+            let gap = if outgoing {
+                el.absolute_position().x - (ts.absolute_position().x + ts.size().width)
+            } else {
+                ts.absolute_position().x - (el.absolute_position().x + el.size().width)
+            };
+            let expected = if outgoing { out_text_gap } else { in_text_gap };
+            assert!(
+                (gap - expected).abs() <= 2.0,
+                "{name} timestamp gap {gap}px != text bubble gap {expected}px"
+            );
+        }
+
+        // Sticker timestamps sit beside the reserved 120px slot and flush at the bottom edge.
+        for (name, el, time_label, outgoing) in [
+            ("in-sticker", in_sticker, "t-in-sticker", false),
+            ("out-sticker", out_sticker, "t-out-sticker", true),
+        ] {
+            let ts = &by_label(time_label)[0];
+            let el_bottom = el.absolute_position().y + el.size().height;
+            let ts_bottom = ts.absolute_position().y + ts.size().height;
+            assert!(
+                (ts_bottom - el_bottom).abs() <= 4.0,
+                "{name} timestamp bottom {ts_bottom} not flush with image bottom {el_bottom}"
+            );
+            let gap = if outgoing {
+                (el.absolute_position().x + el.size().width - 120.0)
+                    - (ts.absolute_position().x + ts.size().width)
+            } else {
+                ts.absolute_position().x - (el.absolute_position().x + 120.0)
+            };
+            let expected = if outgoing { out_text_gap } else { in_text_gap };
+            assert!(
+                (gap - expected).abs() <= 2.0,
+                "{name} timestamp gap from 120px slot {gap}px != text bubble gap {expected}px"
+            );
+        }
+    })
+    .join()
+    .unwrap();
+}

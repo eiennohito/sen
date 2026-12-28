@@ -263,7 +263,7 @@ fn build_row(inputs: &MessageInputs, images: &Images) -> MessageRow {
     let message_image = match row.kind {
         MessageKind::Sticker => images.scaled(
             row.image_key.as_str(),
-            316.0,
+            120.0,
             120.0,
             super::assets::FitMode::Contain,
             super::assets::ScaleQuality::High,
@@ -275,9 +275,16 @@ fn build_row(inputs: &MessageInputs, images: &Images) -> MessageRow {
             super::assets::FitMode::Contain,
             super::assets::ScaleQuality::Medium,
         ),
-        MessageKind::Photo | MessageKind::Video => images.scaled(
+        MessageKind::Photo => images.scaled(
             row.image_key.as_str(),
             316.0,
+            180.0,
+            super::assets::FitMode::Contain,
+            super::assets::ScaleQuality::Medium,
+        ),
+        MessageKind::Video => images.scaled(
+            row.image_key.as_str(),
+            276.0,
             180.0,
             super::assets::FitMode::Contain,
             super::assets::ScaleQuality::Medium,
@@ -468,7 +475,15 @@ fn estimate_row_height(
                 if group && !m.outgoing && run_start {
                     row_h += small * 1.4 + 3.0;
                 }
-                row_h += 16.0;
+                let bubbleless_media = matches!(
+                    &m.body,
+                    Content::Photo { .. }
+                        | Content::Sticker { asset: Some(_), .. }
+                        | Content::Rich { asset: Some(_), .. }
+                );
+                if !bubbleless_media {
+                    row_h += 16.0;
+                }
                 if m.reply.is_some() {
                     row_h += 44.0;
                 }
