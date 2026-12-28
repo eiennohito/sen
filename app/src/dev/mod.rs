@@ -238,7 +238,7 @@ fn image_mut(
 ) -> &mut Option<sen::client::desktop::assets::Asset> {
     use sen::store::Content;
     match content {
-        Content::Photo { asset, .. } | Content::Sticker { asset, .. } => asset,
+        Content::Photo { asset, .. } | Content::Sticker { asset, .. } | Content::Rich { asset, .. } => asset,
         Content::Video { preview, .. } => preview,
         _ => panic!("content has no image"),
     }

@@ -181,6 +181,7 @@ impl Default for Config {
                 "stickershop.line-scdn.net",
                 "obs.line-apps.com",
                 "manager.line-scdn.net",
+                "oamm.line-scdn.net",
             ]
             .map(str::to_owned)
             .to_vec(),

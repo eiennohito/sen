@@ -353,6 +353,7 @@ export global ContentState {
     in-out property <string> file-save-status;
     in-out property <bool> file-saving;
     callback retry-image(string);
+    callback send-rich-message(string, string);
 }
 export global NewChatState {
     in-out property <bool> new-chat-open;

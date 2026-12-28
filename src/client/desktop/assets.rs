@@ -125,7 +125,10 @@ impl Asset {
         self.failure
     }
     pub fn kind(&self) -> &'static str {
-        if self.private || self.url.starts_with("https://manager.line-scdn.net/") {
+        if self.private
+            || self.url.starts_with("https://manager.line-scdn.net/")
+            || self.url.starts_with("https://oamm.line-scdn.net/")
+        {
             "photo"
         } else if self.url.contains("/sticonshop/") {
             "reaction"
@@ -201,6 +204,32 @@ impl Asset {
             32,
             false,
         ))
+    }
+
+    pub(crate) fn rich(message: &Value) -> Option<Self> {
+        let base = message["contentMetadata"]["DOWNLOAD_URL"]
+            .as_str()?
+            .trim()
+            .trim_end_matches('/');
+        if base.is_empty() {
+            return None;
+        }
+        let (preview, original) = match base.rsplit_once('/') {
+            Some((prefix, last))
+                if matches!(last, "240" | "300" | "460" | "700" | "1040")
+                    && prefix.split_once("://").is_some_and(|(_, rest)| rest.contains('/')) =>
+            {
+                (base.to_owned(), format!("{prefix}/1040"))
+            }
+            _ => (format!("{base}/700"), format!("{base}/1040")),
+        };
+        let failure = (!is_oa_asset_url(&preview) || !is_oa_asset_url(&original))
+            .then_some(Failure::UnsupportedHost);
+        Some(Self {
+            original_url: Some(original),
+            failure,
+            ..Self::remote(preview, 700, false)
+        })
     }
 
     // A photo without an object identity keeps its placeholder and cannot be fetched.
@@ -299,10 +328,9 @@ impl Asset {
         if let Some(url) = &self.original_url {
             let mut original = self.clone();
             original.url = url.clone();
-            original.failure = self.failure.or_else(|| {
-                (!http::Transport::production_asset_url(url, Some("manager.line-scdn.net")))
-                    .then_some(Failure::UnsupportedHost)
-            });
+            original.failure = self
+                .failure
+                .or_else(|| (!is_oa_asset_url(url)).then_some(Failure::UnsupportedHost));
             original.original_url = None;
             original.dimension = 8192;
             return Some(original);
@@ -493,6 +521,11 @@ impl MediaDecryptor {
         out.flush()?;
         Ok(())
     }
+}
+
+fn is_oa_asset_url(url: &str) -> bool {
+    http::Transport::production_asset_url(url, Some("manager.line-scdn.net"))
+        || http::Transport::production_asset_url(url, Some("oamm.line-scdn.net"))
 }
 
 fn route_failure(sid: &str, oid: &str) -> Option<Failure> {
@@ -1324,5 +1357,50 @@ mod tests {
             !http::Transport::local("test", String::new())
                 .allowed_asset_url("https://obs.line-apps.com@evil.invalid/r/talk/m/1")
         );
+    }
+
+    #[test]
+    fn rich_asset_supports_both_oa_hosts_and_normalizes_width_suffix() {
+        for (input, preview, original) in [
+            (
+                "https://manager.line-scdn.net/id/base",
+                "https://manager.line-scdn.net/id/base/700",
+                "https://manager.line-scdn.net/id/base/1040",
+            ),
+            (
+                "https://oamm.line-scdn.net/id/base/",
+                "https://oamm.line-scdn.net/id/base/700",
+                "https://oamm.line-scdn.net/id/base/1040",
+            ),
+            (
+                "https://oamm.line-scdn.net/id/base/700",
+                "https://oamm.line-scdn.net/id/base/700",
+                "https://oamm.line-scdn.net/id/base/1040",
+            ),
+            (
+                "https://manager.line-scdn.net/id/base/460",
+                "https://manager.line-scdn.net/id/base/460",
+                "https://manager.line-scdn.net/id/base/1040",
+            ),
+        ] {
+            let asset =
+                Asset::rich(&json!({"contentMetadata": {"DOWNLOAD_URL": input}})).unwrap();
+            assert_eq!(asset.kind(), "photo");
+            assert_eq!(asset.url, preview);
+            assert_eq!(asset.failure(), None);
+            let orig = asset.original().unwrap();
+            assert_eq!(orig.url, original);
+            assert_eq!(orig.failure(), None);
+        }
+        let bad = Asset::rich(&json!({
+            "contentMetadata": {"DOWNLOAD_URL": "https://evil.invalid/id/base"}
+        }))
+        .unwrap();
+        assert_eq!(bad.failure(), Some(Failure::UnsupportedHost));
+        assert_eq!(
+            bad.original().unwrap().failure(),
+            Some(Failure::UnsupportedHost)
+        );
+        assert!(Asset::rich(&json!({"contentMetadata": {"DOWNLOAD_URL": "  "}})).is_none());
     }
 }

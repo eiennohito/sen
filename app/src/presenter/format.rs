@@ -197,6 +197,7 @@ pub(crate) fn kind_label(content: &Content) -> (MessageKind, String) {
     match content {
         Content::Text { text, .. } => (Text, text.clone()),
         Content::Flex { alt_text, .. } => (Flex, alt_text.clone()),
+        Content::Rich { alt_text, .. } => (Rich, alt_text.clone()),
         Content::Photo { .. } => (Photo, "Photo".into()),
         Content::Video { .. } => (Video, "Video".into()),
         Content::Voice { .. } => (Voice, "Voice message".into()),
@@ -226,6 +227,23 @@ pub(crate) fn message_text(content: &Content) -> (MessageKind, String) {
     let (kind, mut body) = kind_label(content);
     match content {
         Content::Flex { lines, .. } if !lines.is_empty() => body = lines.join("\n"),
+        Content::Rich {
+            alt_text,
+            asset: None,
+            areas,
+            ..
+        } => {
+            let mut lines = vec![alt_text.clone()];
+            for area in areas {
+                if let sen::store::RichAction::Uri { url } = &area.action {
+                    if let Some(label) = area.label.as_deref().filter(|l| !l.is_empty()) {
+                        lines.push(label.to_owned());
+                    }
+                    lines.push(url.clone());
+                }
+            }
+            body = lines.join("\n");
+        }
         Content::System { .. } if !sen::system_events::displayable(content) => {
             return (
                 MessageKind::Unknown,
@@ -359,14 +377,16 @@ pub(crate) fn message_row(
         }
         Content::File { size, .. } => size.map(crate::presenter::format::file_size),
         Content::Flex { lines, .. } if lines.is_empty() => Some("Open on your phone".into()),
+        Content::Rich {
+            asset: None, areas, ..
+        } if areas.is_empty() => Some("Open on your phone".into()),
         _ => None,
     }
     .unwrap_or_default();
-    let (alt_text, links) = if let Content::Flex {
-        alt_text, links, ..
-    } = &m.body
-    {
-        (
+    let (alt_text, links, rich_areas, rich_aspect) = match &m.body {
+        Content::Flex {
+            alt_text, links, ..
+        } => (
             alt_text.clone(),
             links
                 .iter()
@@ -375,15 +395,72 @@ pub(crate) fn message_row(
                     url: url.as_str().into(),
                 })
                 .collect(),
-        )
-    } else {
-        (String::new(), Vec::new())
+            Vec::new(),
+            0.75,
+        ),
+        Content::Rich {
+            alt_text,
+            size,
+            areas,
+            ..
+        } => {
+            let links = areas
+                .iter()
+                .filter_map(|area| match &area.action {
+                    sen::store::RichAction::Uri { url } => Some(LinkRow {
+                        label: area.label.as_deref().unwrap_or(url.as_str()).into(),
+                        url: url.as_str().into(),
+                    }),
+                    sen::store::RichAction::Message { .. } => None,
+                })
+                .collect();
+            let rich_areas = areas
+                .iter()
+                .map(|area| match &area.action {
+                    sen::store::RichAction::Uri { url } => RichAreaRow {
+                        x: area.x,
+                        y: area.y,
+                        w: area.w,
+                        h: area.h,
+                        label: area
+                            .label
+                            .as_deref()
+                            .or_else(|| (!alt_text.is_empty()).then_some(alt_text.as_str()))
+                            .unwrap_or(url.as_str())
+                            .into(),
+                        kind: RichAreaKind::Uri,
+                        target: url.as_str().into(),
+                    },
+                    sen::store::RichAction::Message { text } => RichAreaRow {
+                        x: area.x,
+                        y: area.y,
+                        w: area.w,
+                        h: area.h,
+                        label: area
+                            .label
+                            .as_deref()
+                            .map(|l| format!("Send: {l}"))
+                            .unwrap_or_else(|| format!("Send: {text}"))
+                            .into(),
+                        kind: RichAreaKind::Message,
+                        target: text.as_str().into(),
+                    },
+                })
+                .collect();
+            let aspect = size
+                .map(|(w, h)| (h as f32 / w.max(1) as f32).clamp(0.35, 1.5))
+                .unwrap_or(0.75);
+            (alt_text.clone(), links, rich_areas, aspect)
+        }
+        _ => (String::new(), Vec::new(), Vec::new(), 0.75),
     };
     MessageRow {
         alt_text: alt_text.into(),
         links: ModelRc::new(VecModel::from(links)),
         rich_fallback: kind == MessageKind::Text && !emoji.is_empty() && rich_runs.row_count() == 0,
         rich_runs,
+        rich_areas: ModelRc::new(VecModel::from(rich_areas)),
+        rich_aspect,
         reply_id: m
             .reply
             .as_ref()

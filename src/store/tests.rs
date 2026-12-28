@@ -1075,6 +1075,32 @@ fn stored_unknown_flex_loads_and_is_filled_by_sync() {
 }
 
 #[test]
+fn stored_unknown_rich_loads_and_is_filled_by_sync() {
+    for revision in [0, 10] {
+        let mut s = store();
+        page(&mut s, &[1], true);
+        s.conn
+            .execute(
+                "UPDATE message SET body_json=?,body_rev=? WHERE server_id='1'",
+                params![r#"{"Unknown":{"content_type":17}}"#, revision],
+            )
+            .unwrap();
+        assert_eq!(all(&s)[0].body, Content::Unknown { content_type: 17 });
+        let mut refreshed = input(1);
+        refreshed.body = Content::Rich {
+            alt_text: "Campaign banner".into(),
+            asset: None,
+            size: Some((1040, 1040)),
+            areas: vec![],
+        };
+        s.apply_page(&chat(), PageKind::Recent, &[refreshed.clone()], true)
+            .unwrap();
+        assert_eq!(all(&s)[0].body, refreshed.body);
+        assert_eq!(all(&s)[0].body_rev, Some(revision));
+    }
+}
+
+#[test]
 fn v13_migration_preserves_local_data() {
     let dir = TempDir::new();
     std::fs::create_dir_all(&dir.0).unwrap();

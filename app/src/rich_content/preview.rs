@@ -73,7 +73,7 @@ pub(crate) fn set(
     row.preview_runs = if !image_key.is_empty()
         && matches!(
             kind,
-            MessageKind::Photo | MessageKind::Sticker | MessageKind::Video
+            MessageKind::Photo | MessageKind::Sticker | MessageKind::Video | MessageKind::Rich
         ) {
         let image = images.small(&image_key);
         ModelRc::new(VecModel::from(vec![

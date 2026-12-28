@@ -230,8 +230,10 @@ fn merge_server_row(
     let was_withdrawn = row.body.is_withdrawn();
     let first_content = row.body_rev.is_none();
     let newer_rev = row.body_rev.is_none_or(|rev| input.rev > rev);
-    let upgrade_flex = matches!(row.body, Content::Unknown { content_type: 22 })
-        && matches!(input.body, Content::Flex { .. });
+    let upgrade_flex = (matches!(row.body, Content::Unknown { content_type: 22 })
+        && matches!(input.body, Content::Flex { .. }))
+        || (matches!(row.body, Content::Unknown { content_type: 17 })
+            && matches!(input.body, Content::Rich { .. }));
     let heal_undecryptable =
         matches!(row.body, Content::Undecryptable) && !matches!(input.body, Content::Undecryptable);
     let replace_newer = newer_rev

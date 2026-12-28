@@ -286,7 +286,10 @@ fn build_row(inputs: &MessageInputs, images: &Images) -> MessageRow {
         let reply_image_key = asset_key(target.body.image());
         let picture = images.small(reply_image_key.as_str());
         row.reply_has_picture = picture.is_some()
-            && matches!(target.body, Content::Photo { .. } | Content::Sticker { .. });
+            && matches!(
+                target.body,
+                Content::Photo { .. } | Content::Sticker { .. } | Content::Rich { .. }
+            );
         row.reply_picture = picture.unwrap_or_default();
     }
     rich_content::links::decorate_message(&mut row);
@@ -458,6 +461,21 @@ fn estimate_row_height(
                 };
                 row_h += match &m.body {
                     Content::Photo { .. } => 180.0,
+                    Content::Rich {
+                        asset,
+                        size,
+                        alt_text,
+                        ..
+                    } => {
+                        if asset.is_some() {
+                            let aspect = size
+                                .map(|(w, h)| (h as f32 / w.max(1) as f32).clamp(0.35, 1.5))
+                                .unwrap_or(0.75);
+                            (316.0 * aspect).clamp(120.0, 340.0)
+                        } else {
+                            wrap_lines(alt_text) * line_h
+                        }
+                    }
                     Content::Sticker { asset, .. } => {
                         if asset.is_some() {
                             120.0

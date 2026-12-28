@@ -325,6 +325,127 @@ fn unread_flex_and_unsupported_messages_have_history_rows() {
 }
 
 #[test]
+fn rich_messages_project_hotspots_and_validate_send_message_action() {
+    std::thread::spawn(|| {
+        let _platform = crate::snapshot::install().unwrap();
+        let fake = sen::backend::FakeBackend::canned();
+        let (ui, runtime, _worker) = crate::tests::test_window(fake.clone(), |_, _, _| {});
+        let mut m = message("");
+        m.body = sen::client::desktop::imagemap::parse(&serde_json::json!({
+            "contentType": 17,
+            "contentMetadata": {
+                "ALT_TEXT": "Order update",
+                "DOWNLOAD_URL": "https://oamm.line-scdn.net/abc/123",
+                "MARKUP_JSON": {
+                    "canvas": {"width": 1040, "height": 520, "initialScene": "scene1"},
+                    "actions": {
+                        "web": {"type": "web", "text": "Details", "params": {"linkUri": "https://example.org/order"}},
+                        "track": {"type": "sendMessage", "text": "Track package", "params": {"text": "TRACK-42"}}
+                    },
+                    "scenes": {
+                        "scene1": {
+                            "listeners": [
+                                {"type": "touch", "action": "web", "params": [0, 0, 520, 520]},
+                                {"type": "touch", "action": "track", "params": [520, 0, 520, 520]}
+                            ]
+                        }
+                    }
+                }
+            }
+        }));
+        runtime.update(|d| {
+            d.state.connection = Connection::Online;
+            d.state.selected = Some(m.chat_id.clone());
+            d.state.messages.insert(m.key, m.clone());
+            let row = present(&ui, &mut d.presenter, &mut d.state, &m);
+            assert_eq!(row.kind, MessageKind::Rich);
+            assert_eq!(row.alt_text, "Order update");
+            assert!((row.rich_aspect - 0.5).abs() < 0.01);
+            assert_eq!(row.links.row_count(), 1);
+            assert_eq!(row.links.row_data(0).unwrap().url, "https://example.org/order");
+            assert_eq!(row.rich_areas.row_count(), 2);
+            let a0 = row.rich_areas.row_data(0).unwrap();
+            assert_eq!(a0.kind, RichAreaKind::Uri);
+            assert_eq!(a0.label, "Details");
+            assert_eq!(a0.target, "https://example.org/order");
+            assert!((a0.w - 0.5).abs() < 0.01);
+            let a1 = row.rich_areas.row_data(1).unwrap();
+            assert_eq!(a1.kind, RichAreaKind::Message);
+            assert_eq!(a1.label, "Send: Track package");
+            assert_eq!(a1.target, "TRACK-42");
+            assert!((a1.x - 0.5).abs() < 0.01);
+            assert!(row.detail.is_empty());
+        });
+
+        let sends = || {
+            fake.calls()
+                .iter()
+                .filter(|c| matches!(c, sen::backend::FakeRpc::Send(chat) if chat == &m.chat_id))
+                .count()
+        };
+        let baseline = sends();
+        let id = slint::SharedString::from(m.key.0.to_string());
+        // Spoofed text not present in any RichAction::Message must be rejected.
+        ui.global::<ContentState>()
+            .invoke_send_rich_message(id.clone(), "SPOOFED".into());
+        // Offline must be rejected.
+        runtime.update(|d| d.state.connection = Connection::Offline);
+        ui.global::<ContentState>()
+            .invoke_send_rich_message(id.clone(), "TRACK-42".into());
+        // Left chat must be rejected.
+        runtime.update(|d| {
+            d.state.connection = Connection::Online;
+            d.state.chats.entry(m.chat_id.clone()).or_insert_with(|| sen::store::ChatListItem {
+                unread_count: 0,
+                chat: sen::store::ChatInput {
+                    id: m.chat_id.clone(),
+                    left: true,
+                    ..Default::default()
+                },
+                preview: None,
+                activity_ms: 0,
+                failed_count: 0,
+                draft: None,
+            }).chat.left = true;
+        });
+        ui.global::<ContentState>()
+            .invoke_send_rich_message(id.clone(), "TRACK-42".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(sends(), baseline);
+
+        // Matching action in an online, non-left selected chat dispatches Intent::Send.
+        runtime.update(|d| {
+            d.state.chats.get_mut(&m.chat_id).unwrap().chat.left = false;
+        });
+        ui.global::<ContentState>()
+            .invoke_send_rich_message(id, "TRACK-42".into());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut saw_track_text = false;
+        while (sends() == baseline || !saw_track_text) && std::time::Instant::now() < deadline {
+            slint::platform::update_timers_and_animations();
+            for delta in _worker.deltas.try_iter() {
+                if let Delta::Chats { upsert, .. } = delta
+                    && upsert.iter().any(|item| {
+                        item.chat.id == m.chat_id
+                            && item
+                                .preview
+                                .as_ref()
+                                .is_some_and(|p| p.body.as_text() == "TRACK-42")
+                    })
+                {
+                    saw_track_text = true;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sends() > baseline, "expected FakeRpc::Send for {}", m.chat_id.0);
+        assert!(saw_track_text, "expected outgoing message text TRACK-42");
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn reaction_artwork_is_shared_by_picker_and_chips_with_emoji_fallback() {
     std::thread::spawn(|| {
         let _platform = crate::snapshot::install().unwrap();

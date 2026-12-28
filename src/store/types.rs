@@ -23,6 +23,23 @@ pub struct InlineEmoji {
     pub animated: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RichAction {
+    Uri { url: String },
+    Message { text: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RichArea {
+    /// Normalized [0.0, 1.0] rectangle relative to the canvas.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub label: Option<String>,
+    pub action: RichAction,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Content {
     Text {
@@ -33,6 +50,12 @@ pub enum Content {
         alt_text: String,
         lines: Vec<String>,
         links: Vec<String>,
+    },
+    Rich {
+        alt_text: String,
+        asset: Option<Asset>,
+        size: Option<(u32, u32)>,
+        areas: Vec<RichArea>,
     },
     Photo {
         asset: Option<Asset>,
@@ -117,7 +140,9 @@ impl Content {
     }
     pub fn image(&self) -> Option<&Asset> {
         match self {
-            Self::Photo { asset, .. } | Self::Sticker { asset, .. } => asset.as_ref(),
+            Self::Photo { asset, .. } | Self::Sticker { asset, .. } | Self::Rich { asset, .. } => {
+                asset.as_ref()
+            }
             Self::Video { preview, .. } => preview.as_ref(),
             _ => None,
         }
