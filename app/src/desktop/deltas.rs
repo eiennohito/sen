@@ -245,6 +245,16 @@ impl Desktop {
                 g.set_auth_error(text::sign_in_failure(reason).into());
             }
             Delta::Connection(Connection::Online) => {
+                if self.state.connection != Connection::Online {
+                    let retry = self
+                        .presenter
+                        .images
+                        .take_retryable_failures(|key| self.assets.is_tracked(key));
+                    for key in retry {
+                        self.assets.evicted(&key);
+                        self.sender.send(Intent::RetryAsset(key));
+                    }
+                }
                 g.set_session_cause("".into());
                 g.set_auth_error("".into());
                 g.set_auth_qr(slint::Image::default());

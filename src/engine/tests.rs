@@ -1218,3 +1218,103 @@ fn own_profile_edits_persist_and_sync_without_reverting() {
     assert_eq!(app.state.profile, old);
     assert_eq!(app.on_engine(|e| e.store.account().unwrap().profile), old);
 }
+
+#[test]
+fn opening_assets_wait_for_session_then_fetch_once_ready() {
+    use crate::client::desktop::assets::{Asset, Purpose};
+    let app = App::new();
+    let queued = Asset::avatar("/opening-queued").unwrap();
+    let in_flight = Asset::avatar("/opening-in-flight").unwrap();
+    let queued_key = queued.key();
+    let in_flight_key = in_flight.key();
+    let queued_send = queued.clone();
+    let in_flight_send = in_flight.clone();
+    app.on_engine(move |e| {
+        e.account = AccountSession::Opening { epoch: 0 };
+        e.media = None;
+        e.waiting_assets.clear();
+        e.intent(Intent::Asset(queued_send)).unwrap();
+        assert_eq!(e.waiting_assets.len(), 1);
+        e.cached_asset(in_flight_send, Purpose::Thumbnail, false)
+            .unwrap();
+    });
+    // Wait for the in-flight cache miss to finish while still in Opening.
+    let deadline = Instant::now() + harness::WAIT;
+    loop {
+        let (pending, queued_len) = app.on_engine(|e| (e.net_pending, e.waiting_assets.len()));
+        if pending == 0 && queued_len == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "in-flight cache miss was not requeued");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let earlier: Vec<_> = app.worker.deltas.try_iter().collect();
+    assert!(
+        !earlier.iter().any(|d| matches!(
+            d,
+            Delta::MediaFailed { key, .. } if key == &queued_key || key == &in_flight_key
+        )),
+        "uncached assets must not fail while AccountSession::Opening"
+    );
+    app.on_engine(|e| {
+        e.account = AccountSession::Ready;
+        e.start_assets();
+    });
+    let mut ready = BTreeSet::new();
+    while ready.len() < 2 {
+        match app.worker.deltas.recv_timeout(harness::WAIT).unwrap() {
+            Delta::Asset { key, .. } if key == queued_key || key == in_flight_key => {
+                ready.insert(key);
+            }
+            Delta::MediaFailed { key, failure }
+                if key == queued_key || key == in_flight_key =>
+            {
+                panic!("asset {key} failed after Ready: {failure:?}");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn opening_assets_resolve_from_cache_when_session_is_absent() {
+    use crate::client::desktop::assets::{Asset, Failure as MediaFailure, Pixels};
+    let app = App::new();
+    let cached = Asset::avatar("/opening-cached").unwrap();
+    let uncached = Asset::avatar("/opening-uncached").unwrap();
+    let cached_key = cached.key();
+    let uncached_key = uncached.key();
+    app.fake.set_image(
+        &cached,
+        Pixels {
+            width: 8,
+            height: 8,
+            rgba: [40, 100, 180, 255].repeat(64),
+        },
+    );
+    let cached_send = cached.clone();
+    let uncached_send = uncached.clone();
+    app.on_engine(move |e| {
+        e.account = AccountSession::Opening { epoch: 0 };
+        e.media = None;
+        e.waiting_assets.clear();
+        e.intent(Intent::Asset(cached_send)).unwrap();
+        e.intent(Intent::Asset(uncached_send)).unwrap();
+        assert_eq!(e.waiting_assets.len(), 2);
+        e.account = AccountSession::NoSession;
+        e.present_account(false).unwrap();
+        assert!(e.waiting_assets.is_empty());
+    });
+    let mut got_cached = false;
+    let mut got_miss = false;
+    while !got_cached || !got_miss {
+        match app.worker.deltas.recv_timeout(harness::WAIT).unwrap() {
+            Delta::Asset { key, .. } if key == cached_key => got_cached = true,
+            Delta::MediaFailed { key, failure } if key == uncached_key => {
+                assert_eq!(failure, MediaFailure::Network);
+                got_miss = true;
+            }
+            _ => {}
+        }
+    }
+}

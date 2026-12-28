@@ -992,10 +992,18 @@ impl Engine {
                     });
                 }
                 self.connection(Connection::SignedOut { reason });
+                for (asset, purpose, retry) in std::mem::take(&mut self.waiting_assets) {
+                    self.cached_asset(asset, purpose, retry)?;
+                }
             }
-            AccountSession::NoSession => self.connection(Connection::SignedOut {
-                reason: SignOutReason::NoSession,
-            }),
+            AccountSession::NoSession => {
+                self.connection(Connection::SignedOut {
+                    reason: SignOutReason::NoSession,
+                });
+                for (asset, purpose, retry) in std::mem::take(&mut self.waiting_assets) {
+                    self.cached_asset(asset, purpose, retry)?;
+                }
+            }
             AccountSession::Opening { .. } => self.connection(Connection::Local),
             AccountSession::SigningIn { .. } | AccountSession::LoggingOut => {}
         }
@@ -2854,44 +2862,78 @@ impl Engine {
         };
         Ok(())
     }
+    fn cached_asset(
+        &mut self,
+        asset: crate::client::desktop::assets::Asset,
+        purpose: crate::client::desktop::assets::Purpose,
+        retry: bool,
+    ) -> Result<()> {
+        let mid = self.store.account()?.own_mid;
+        let mid = if mid.is_empty() {
+            self.store_mid.clone().unwrap_or_default()
+        } else {
+            mid
+        };
+        if mid.is_empty() {
+            return Ok(());
+        }
+        let key = asset.key();
+        let response_purpose = purpose.clone();
+        let asset_for_retry = asset.clone();
+        self.rpc(
+            move |backend| backend.cached_media(&mid, &asset, purpose),
+            move |engine, result, current| {
+                if !current {
+                    return Ok(());
+                }
+                use crate::client::desktop::assets::{Completion, Failure};
+                match result {
+                    Ok(Some(payload)) => {
+                        engine.emit(asset_delta(Completion {
+                            network: false,
+                            key,
+                            purpose: response_purpose,
+                            result: Ok(payload),
+                        }));
+                    }
+                    _ if engine.known() => {
+                        engine.asset(asset_for_retry, response_purpose, retry)?;
+                    }
+                    _ if matches!(engine.account, AccountSession::Opening { .. }) => {
+                        engine
+                            .waiting_assets
+                            .push_back((asset_for_retry, response_purpose, retry));
+                    }
+                    _ => {
+                        engine.emit(asset_delta(Completion {
+                            network: false,
+                            key,
+                            purpose: response_purpose,
+                            result: Err(Failure::Network),
+                        }));
+                    }
+                }
+                Ok(())
+            },
+        );
+        Ok(())
+    }
     fn asset(
         &mut self,
         asset: crate::client::desktop::assets::Asset,
         purpose: crate::client::desktop::assets::Purpose,
         retry: bool,
     ) -> Result<()> {
-        if !self.known() {
-            let mid = self.store.account()?.own_mid;
-            let mid = if mid.is_empty() {
-                self.store_mid.clone().unwrap_or_default()
+        if self.known() {
+            if let Some(media) = &self.media {
+                (media.request)(asset, purpose, retry);
             } else {
-                mid
-            };
-            if mid.is_empty() {
-                return Ok(());
+                self.waiting_assets.push_back((asset, purpose, retry));
             }
-            let key = asset.key();
-            let response_purpose = purpose.clone();
-            self.rpc(
-                move |backend| backend.cached_media(&mid, &asset, purpose),
-                move |engine, result, current| {
-                    if !current {
-                        return Ok(());
-                    }
-                    use crate::client::desktop::assets::{Completion, Failure};
-                    engine.emit(asset_delta(Completion {
-                        network: false,
-                        key,
-                        purpose: response_purpose,
-                        result: result.ok().flatten().ok_or(Failure::Network),
-                    }));
-                    Ok(())
-                },
-            );
-        } else if let Some(media) = &self.media {
-            (media.request)(asset, purpose, retry);
-        } else {
+        } else if matches!(self.account, AccountSession::Opening { .. }) {
             self.waiting_assets.push_back((asset, purpose, retry));
+        } else {
+            self.cached_asset(asset, purpose, retry)?;
         }
         Ok(())
     }

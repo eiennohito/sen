@@ -806,3 +806,67 @@ fn failed_cancel_restores_sign_in_back_action() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn online_transition_retries_only_tracked_transient_failures() {
+    use sen::client::desktop::assets::{Asset, Failure};
+    std::thread::spawn(|| {
+        let _window = crate::snapshot::install().unwrap();
+        let (ui, runtime, _worker) =
+            crate::tests::test_window(sen::backend::FakeBackend::canned(), |_, _, _| {});
+        runtime.update(|desktop| {
+            let transient = Asset::avatar("/transient-avatar").unwrap();
+            let permanent = Asset::avatar("/permanent-avatar").unwrap();
+            let untracked = Asset::avatar("/untracked-original").unwrap();
+            assert!(desktop.assets.request(&transient));
+            assert!(desktop.assets.request(&permanent));
+            desktop.apply(
+                &ui,
+                Delta::MediaFailed {
+                    key: transient.key(),
+                    failure: Failure::Network,
+                },
+            );
+            desktop.apply(
+                &ui,
+                Delta::MediaFailed {
+                    key: permanent.key(),
+                    failure: Failure::Http(404),
+                },
+            );
+            desktop.apply(
+                &ui,
+                Delta::MediaFailed {
+                    key: untracked.key(),
+                    failure: Failure::Network,
+                },
+            );
+            desktop.state.connection = Connection::Offline;
+            desktop.apply(&ui, Delta::Connection(Connection::Online));
+
+            assert!(
+                desktop.presenter.images.failure(&transient.key()).is_none(),
+                "transient thumbnail failure must be cleared when coming online"
+            );
+            assert!(
+                desktop.assets.request(&transient),
+                "transient thumbnail must be evicted from Assets so render re-requests it"
+            );
+            assert_eq!(
+                desktop.presenter.images.failure(&permanent.key()),
+                Some(Failure::Http(404))
+            );
+            assert!(
+                !desktop.assets.request(&permanent),
+                "non-retryable thumbnail failure must stay suppressed"
+            );
+            assert_eq!(
+                desktop.presenter.images.failure(&untracked.key()),
+                Some(Failure::Network),
+                "untracked original failure must not be touched"
+            );
+        });
+    })
+    .join()
+    .unwrap();
+}

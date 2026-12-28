@@ -90,6 +90,18 @@ impl Images {
     pub fn failure(&self, key: &str) -> Option<Failure> {
         self.failures.borrow().get(key).copied()
     }
+    pub fn take_retryable_failures(&self, mut keep: impl FnMut(&str) -> bool) -> Vec<String> {
+        let mut failures = self.failures.borrow_mut();
+        let keys: Vec<String> = failures
+            .iter()
+            .filter(|(key, failure)| failure.retry_read() && keep(key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &keys {
+            failures.remove(key);
+        }
+        keys
+    }
     pub fn runs(&self, runs: Vec<RichRun>) -> ModelRc<RichRun> {
         ModelRc::new(VecModel::from(
             runs.into_iter()
